@@ -358,13 +358,12 @@ The evaluation result read by `record_attempt` is a JSON object, at either an ab
 
 ## Environment Variables
 
-The following environment variables must be set before the MCP server starts. The first three are resolved at `configure_run` and written into the run's configuration, after which they no longer change.
+The following environment variables must be set before the MCP server starts. The first two are resolved at `configure_run` and written into the run's configuration, after which they no longer change.
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `EVOTRIAS_META_EVOLVE_ENABLED` | Enabled | Set to `0` to disable Meta-guidance; plateau detection and regular selection are unaffected |
 | `EVOTRIAS_NOTES_ENABLED` | Enabled | Set to `0` to disable Notes |
-| `EVOTRIAS_PERF_IMPROVEMENT_THRESHOLD` | `0.0` | Relative improvement threshold for the best fitness; improvements below it count as a plateau |
 | `EVOTRIAS_UI_ENABLED` | Enabled | Set to `0` to disable automatic dashboard startup |
 | `EVOTRIAS_UI_HOST` | `127.0.0.1` | Bind address of the dashboard server; by default only local access is allowed |
 | `EVOTRIAS_UI_PUBLIC_HOST` | Same as `EVOTRIAS_UI_HOST` | Host name used in the dashboard URL (the `dashboard.url` returned by `configure_run`); does not affect the bind address |
