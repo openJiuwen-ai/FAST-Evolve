@@ -39,7 +39,7 @@ class InspirationSelectionConfig:
     """Configuration for Boltzmann inspiration sampling with migration."""
 
     inspiration_sample_num: int = 3
-    p_migrate: float = 0.2
+    p_migrate: float = 0.1
     foreign_elite_num: int = 2
     T_start: float = 1.5
     T_end: float = 0.5
@@ -71,11 +71,19 @@ class SchedulerConfig:
 
 @dataclass
 class PlateauConfig:
-    """Configuration for fitness-plateau detection."""
+    """Configuration for fitness-plateau detection.
+
+    ``window`` and ``patience`` defaults fit ``base_root_number`` roots;
+    ``configure_run`` scales both with the run's root number, never below
+    ``min_window`` / ``min_patience``.
+    """
 
     window: int = 5
     improvement_threshold: float = 0.0
     patience: int = 4
+    base_root_number: int = 4
+    min_window: int = 3
+    min_patience: int = 2
 
 
 @dataclass
@@ -93,9 +101,13 @@ class NotesConfig:
 
     Rounds between ``active_start_round`` and ``active_end_round`` anneal the
     quantile and best-ratio thresholds linearly from ``*_start`` to ``*_end``.
+    ``configure_run`` derives the three rounds from the run: warmup covers every
+    root plus ``warmup_budget_fraction`` of the task budget, and annealing runs
+    to the last task.  The round defaults are that result for 4 roots and 50 tasks.
     """
 
     enabled: bool = True
+    warmup_budget_fraction: float = 0.12
     warmup_tasks: int = 10
     active_start_round: int = 11
     active_end_round: int = 50

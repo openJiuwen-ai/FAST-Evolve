@@ -34,7 +34,6 @@ from evotrias.evolve_ctrl.success_pool import SuccessPool
 from evotrias.logger import logger
 
 META_EVOLVE_ENABLED_ENV = "EVOTRIAS_META_EVOLVE_ENABLED"
-PERF_IMPROVEMENT_THRESHOLD_ENV = "EVOTRIAS_PERF_IMPROVEMENT_THRESHOLD"
 NOTES_ENABLED_ENV = "EVOTRIAS_NOTES_ENABLED"
 
 
@@ -57,10 +56,9 @@ def configure_run(
         config.scheduler.lineage_root_number = max(int(configs["lineage_root_number"]), 1)
         config.scheduler.max_concurrent_tasks = max(int(configs["max_concurrent_tasks"]), 1)
         config.meta_evolve.enabled = _bool_from_env(META_EVOLVE_ENABLED_ENV, config.meta_evolve.enabled)
-        config.plateau.improvement_threshold = _float_from_env(
-            PERF_IMPROVEMENT_THRESHOLD_ENV, config.plateau.improvement_threshold
-        )
         config.notes.enabled = _bool_from_env(NOTES_ENABLED_ENV, config.notes.enabled)
+        _scale_notes_rounds(config)
+        _scale_plateau(config)
     with RunState(run_id) as run_state:
         run_state.task_description = str(task_info.get("task_description") or "")
     logger.info(f"run {run_id}: configured {configs}")
@@ -590,6 +588,34 @@ def _inspiration_refs(pool: SuccessPool, inspiration_ids: list[str]) -> dict[str
     return {"inspirations": inspirations}
 
 
+def _scale_notes_rounds(config: Config) -> None:
+    """Fit the Notes warmup and annealing window to the run's root number and task budget.
+
+    Warmup covers every root task plus a share of the budget; annealing then
+    runs to the last task.  A warmup that would reach past the budget is
+    capped at it, which leaves Notes idle for the whole run.
+    """
+    total = config.budget.max_total_tasks
+    notes = config.notes
+    warmup = config.scheduler.lineage_root_number + round(notes.warmup_budget_fraction * total)
+    notes.warmup_tasks = min(warmup, total)
+    notes.active_start_round = notes.warmup_tasks + 1
+    notes.active_end_round = max(total, notes.active_start_round)
+
+
+def _scale_plateau(config: Config) -> None:
+    """Scale plateau window and patience with the root number.
+
+    The plateau is judged on run-wide successes, which spread over every
+    lineage.  Scaling both knobs keeps each lineage at about the same number
+    of successes before a plateau, however many roots the run has.
+    """
+    plateau = config.plateau
+    scale = config.scheduler.lineage_root_number / plateau.base_root_number
+    plateau.window = max(round(plateau.window * scale), plateau.min_window)
+    plateau.patience = max(round(plateau.patience * scale), plateau.min_patience)
+
+
 def _bool_from_env(env_name: str, default: bool) -> bool:
     value = os.getenv(env_name)
     if value is None:
@@ -600,16 +626,6 @@ def _bool_from_env(env_name: str, default: bool) -> bool:
     if normalized in {"0", "false", "no", "off", "disabled"}:
         return False
     return default
-
-
-def _float_from_env(env_name: str, default: float) -> float:
-    value = os.getenv(env_name)
-    if value is None:
-        return default
-    try:
-        return float(value)
-    except ValueError:
-        return default
 
 
 def _load_verification_result(verification_result_ref: str) -> dict[str, Any]:

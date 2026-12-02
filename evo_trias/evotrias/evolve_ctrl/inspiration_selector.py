@@ -77,6 +77,13 @@ class LineageBoltzmannInspirationSelector:
         selected_ids: set[str] = set()
         target_count = self.sample_num if sample_num is None else max(sample_num, 0)
 
+        # A young lineage with fewer local records than sample_num stays
+        # focused on its own direction: one slot per local record, and no
+        # migration.  The global fallback below is then never reached.
+        if len(local_pool) < self.sample_num:
+            target_count = min(target_count, len(local_pool))
+            p_migrate = 0.0
+
         # Each inspiration slot independently decides whether to migrate.
         for _ in range(target_count):
             inspiration = None
