@@ -9,9 +9,12 @@ and consumed by ``check_convergence``.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from evotrias import scheduler as sched
+from evotrias.db import paths
 from evotrias.db.attempts import AttemptRecord, Attempts
 from evotrias.db.config import Config
 from evotrias.db.run_state import RunState
@@ -112,6 +115,62 @@ def test_invalid_run_shape_values_are_clamped(run_env):
 
     assert result["lineage_root_number"] == 1
     assert result["max_concurrent_tasks"] == 1
+
+
+@pytest.mark.parametrize(
+    ("max_total_tasks", "lineage_root_number", "rounds"),
+    [
+        (50, 4, (10, 11, 50)),  # the baseline the defaults were tuned for
+        (100, 8, (20, 21, 100)),
+        (20, 2, (4, 5, 20)),
+        (5, 5, (5, 6, 6)),  # warmup capped at the budget: Notes stay idle
+    ],
+)
+def test_notes_rounds_scale_with_roots_and_budget(run_env, max_total_tasks, lineage_root_number, rounds):
+    ctrl.configure_run(
+        RUN_ID,
+        {"task_description": "scale notes"},
+        {"max_total_tasks": max_total_tasks, "lineage_root_number": lineage_root_number, "max_concurrent_tasks": 2},
+    )
+
+    notes = Config(RUN_ID).notes
+    assert (notes.warmup_tasks, notes.active_start_round, notes.active_end_round) == rounds
+
+
+@pytest.mark.parametrize(
+    ("lineage_root_number", "window_patience"),
+    [
+        (1, (3, 2)),  # both floors
+        (3, (4, 3)),
+        (4, (5, 4)),  # the baseline the defaults were tuned for
+        (8, (10, 8)),
+    ],
+)
+def test_plateau_scales_with_roots(run_env, lineage_root_number, window_patience):
+    ctrl.configure_run(
+        RUN_ID,
+        {"task_description": "scale plateau"},
+        {"max_total_tasks": 50, "lineage_root_number": lineage_root_number, "max_concurrent_tasks": 2},
+    )
+
+    plateau = Config(RUN_ID).plateau
+    assert (plateau.window, plateau.patience) == window_patience
+
+
+def test_scaling_rules_are_persisted_with_the_run(run_env, tmp_path):
+    ctrl.configure_run(
+        RUN_ID,
+        {"task_description": "persist scaling rules"},
+        {"max_total_tasks": 50, "lineage_root_number": 4, "max_concurrent_tasks": 2},
+    )
+
+    saved = json.loads((tmp_path / paths.run_dir(RUN_ID) / paths.CONFIG).read_text(encoding="utf-8"))
+    assert saved["notes"]["warmup_budget_fraction"] == 0.12
+    assert (
+        saved["plateau"]["base_root_number"],
+        saved["plateau"]["min_window"],
+        saved["plateau"]["min_patience"],
+    ) == (4, 3, 2)
 
 
 def test_root_phase_caps_minting_and_barrier_gates_evolution(run_env):

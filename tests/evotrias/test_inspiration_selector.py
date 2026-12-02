@@ -107,19 +107,20 @@ def test_migration_marks_foreign_and_orders_local_first(monkeypatch):
             ("task_003", 0.4, "task_001"),
             ("task_004", 0.9, None),
             ("task_005", 0.8, None),
+            ("task_006", 0.3, "task_001"),
         ]
     )
     # p_migrate=1.0: slots migrate while a foreign elite is still unselected
     # (two foreign lineages, one elite each), then fall back to the local pool.
     monkeypatch.setattr(random, "choice", lambda seq: seq[0])
-    monkeypatch.setattr(random, "random", lambda: 0.5)
+    monkeypatch.setattr(random, "random", lambda: 0.3)
     selector = _selector(tree, inspiration_sample_num=3, p_migrate=1.0, foreign_elite_num=1)
     result = selector.select(pool.get("task_001"), pool, 0.0)
     assert [item["id"] for item in result] == ["task_001", "task_002", "task_004", "task_005"]
     assert [item["is_migration"] for item in result] == [False, False, True, True]
 
 
-def test_falls_back_to_foreign_when_lineage_is_alone():
+def test_no_inspiration_when_lineage_is_alone():
     pool, tree = _seed(
         [
             ("task_001", 0.5, None),
@@ -127,12 +128,25 @@ def test_falls_back_to_foreign_when_lineage_is_alone():
             ("task_003", 0.8, None),
         ]
     )
-    # p_migrate=0.0 never migrates on purpose, but an empty local pool falls
-    # back to any other record, which is then flagged as a migration.
-    result = _selector(tree, inspiration_sample_num=2, p_migrate=0.0).select(pool.get("task_001"), pool, 0.0)
-    assert len(result) == 3
-    assert {item["id"] for item in result[1:]} == {"task_002", "task_003"}
-    assert all(item["is_migration"] is True for item in result[1:])
+    # No local record: neither migration nor the global fallback applies.
+    result = _selector(tree, inspiration_sample_num=2, p_migrate=1.0).select(pool.get("task_001"), pool, 0.0)
+    assert [item["id"] for item in result] == ["task_001"]
+
+
+def test_small_lineage_takes_every_local_record_without_migration():
+    pool, tree = _seed(
+        [
+            ("task_001", 0.5, None),
+            ("task_002", 0.6, "task_001"),
+            ("task_003", 0.7, "task_001"),
+            ("task_004", 0.9, None),
+            ("task_005", 0.8, None),
+        ]
+    )
+    # Two local records < sample_num=3: two slots, both local, even with p_migrate=1.0.
+    result = _selector(tree, inspiration_sample_num=3, p_migrate=1.0).select(pool.get("task_001"), pool, 0.0)
+    assert [item["id"] for item in result] == ["task_001", "task_003", "task_002"]
+    assert all(item["is_migration"] is False for item in result)
 
 
 def test_foreign_elites_take_top_k_per_lineage():

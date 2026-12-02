@@ -358,13 +358,12 @@ evotrias-meta-guidance-generator
 
 ## 环境变量
 
-以下环境变量需在 MCP 服务启动前设置。前三项在 `configure_run` 时解析并写入该运行的配置，此后不再变化。
+以下环境变量需在 MCP 服务启动前设置。前两项在 `configure_run` 时解析并写入该运行的配置，此后不再变化。
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `EVOTRIAS_META_EVOLVE_ENABLED` | 开启 | 设为 `0` 关闭 Meta-guidance，停滞检测与常规选择不受影响 |
 | `EVOTRIAS_NOTES_ENABLED` | 开启 | 设为 `0` 关闭 Notes |
-| `EVOTRIAS_PERF_IMPROVEMENT_THRESHOLD` | `0.0` | 最优适应度的相对提升阈值，低于该值视为停滞 |
 | `EVOTRIAS_UI_ENABLED` | 开启 | 设为 `0` 关闭仪表盘自动启动 |
 | `EVOTRIAS_UI_HOST` | `127.0.0.1` | 仪表盘服务的绑定地址；默认仅允许本机访问 |
 | `EVOTRIAS_UI_PUBLIC_HOST` | 同 `EVOTRIAS_UI_HOST` | 仪表盘 URL（即 `configure_run` 返回的 `dashboard.url`）中使用的主机名，不影响绑定地址 |
