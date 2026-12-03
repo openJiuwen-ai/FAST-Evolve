@@ -150,20 +150,27 @@ class SetupApp(App[int]):
 
     def _option(self, harness: Harness) -> tuple[Text, str, bool]:
         """(label, id, disabled) of one row in the choice list."""
+        # Width follows the longest registered name so the status column still
+        # lines up -- and stays separated -- whatever a harness is called.
+        pad = max(len(h.name) for h in HARNESSES) + 2
+        name = f"  {harness.name:<{pad}}"
         label = Text()
         if harness.name == self.current:
-            label.append(f"  {harness.name:<10}", style=FAINT)
+            label.append(name, style=FAINT)
             label.append("current", style=AMBER)
             return label, harness.name, True
         if harness.name not in self.versions:
-            label.append(f"  {harness.name:<10}detecting…", style=FAINT)
+            label.append(f"{name}detecting…", style=FAINT)
             return label, harness.name, True
         version = self.versions[harness.name]
         if version is None:
-            label.append(f"  {harness.name:<10}not found", style=FAINT)
+            label.append(f"{name}not found", style=FAINT)
             return label, harness.name, True
-        label.append(f"  {harness.name:<10}", style=f"bold {CYAN}")
+        label.append(name, style=f"bold {CYAN}")
         label.append(version, style=DIM)
+        if harness.workspace is not None:
+            # installs into its fixed workspace, not into the directory shown on the welcome page
+            label.append(f"  → {harness.workspace}", style=FAINT)
         return label, harness.name, False
 
     def _selectable(self) -> list[str]:
@@ -233,7 +240,7 @@ class SetupApp(App[int]):
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         harness = get_harness(str(event.option.id))
-        self._steps = install(harness, self.workspace)
+        self._steps = install(harness, harness.workspace or self.workspace)
         self._show("progress", "ask")
         self._timer = self.set_interval(STEP_INTERVAL_S, partial(self._tick, harness))
 
@@ -285,10 +292,18 @@ class SetupApp(App[int]):
     def _finish(self, harness: Harness) -> None:
         self._stop_steps()
         self._render_steps()
-        self.query_one("#done-body", Static).update(
-            f"Copy any project-level skills you need into\n  {harness.skills_dir}/\n"
-            'then run "evotrias" to start evolving.'
-        )
+        if harness.workspace is not None:
+            message = (
+                f"Installed into the {harness.name} instance at\n  {harness.workspace}\n"
+                f"Restart the {harness.name} gateway if it is already running."
+            )
+        else:
+            message = (
+                f"Copy any project-level skills you need into\n  {harness.skills_dir}/\n"
+                'then run "evotrias" to start evolving.'
+            )
+        message = "\n\n".join([message, *harness.setup_notes])
+        self.query_one("#done-body", Static).update(message)
         self._show("done", "done")
         self.query_one("#exit", Button).focus()
 

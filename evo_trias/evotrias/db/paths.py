@@ -54,5 +54,6 @@ def run_dir(run_id: str) -> Path:
     return DB_ROOT / "runs" / _safe_name(run_id)
 
 
-def public_run_dir(run_id: str) -> Path:
-    return RUNS_ROOT / _safe_name(run_id)
+def public_run_dir(run_id: str, root: str | Path = "") -> Path:
+    """``runs/<run_id>`` under ``root``."""
+    return Path(root or ".") / RUNS_ROOT / _safe_name(run_id)

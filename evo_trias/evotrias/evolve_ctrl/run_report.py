@@ -18,6 +18,7 @@ from typing import Any
 
 from evotrias.db import paths
 from evotrias.db.attempts import AttemptRecord, Attempts
+from evotrias.db.config import Config
 from evotrias.db.meta_guidance_events import MetaGuidanceEvents
 from evotrias.db.meta_guidance_state import MetaGuidanceState
 from evotrias.db.run_state import RunState
@@ -41,7 +42,7 @@ def write_run_report(
     attempts = list(Attempts(run_id))
     records = db.get_all()
 
-    report_dir = paths.public_run_dir(run_id)
+    report_dir = paths.public_run_dir(run_id, Config(run_id).workspace.root)
     report_dir.mkdir(parents=True, exist_ok=True)
     report_path = report_dir / paths.RUN_SUMMARY_MD
     summary_path = report_dir / paths.RUN_SUMMARY_JSON

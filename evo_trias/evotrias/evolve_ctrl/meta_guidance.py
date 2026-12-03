@@ -19,7 +19,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from evotrias.db.config import MetaEvolveConfig
+from evotrias.db.config import Config, MetaEvolveConfig
 from evotrias.db.meta_guidance_events import MetaGuidanceEvent, MetaGuidanceEvents
 from evotrias.db.meta_guidance_state import (
     Assignment,
@@ -163,7 +163,9 @@ class MetaGuidanceManager:
         if current_best:
             # Read the candidate code now rather than at request creation so the
             # state file carries only the artifact_ref, not a 16 KB snapshot.
-            excerpt, truncated = _read_artifact_excerpt(current_best.get("artifact_ref", ""))
+            excerpt, truncated = _read_artifact_excerpt(
+                current_best.get("artifact_ref", ""), Config(self.run_id).workspace_dir()
+            )
             current_best["artifact_excerpt"] = excerpt
             current_best["artifact_excerpt_truncated"] = truncated
         return {"available": True, **payload}
@@ -564,13 +566,14 @@ def _render_guidance_prompt(guidance: Guidance) -> str:
     )
 
 
-def _read_artifact_excerpt(artifact_ref: str, max_chars: int = 16000) -> tuple[str, bool]:
+def _read_artifact_excerpt(artifact_ref: str, workspace: Path, max_chars: int = 16000) -> tuple[str, bool]:
+    """Head of the candidate code; a relative ``artifact_ref`` resolves against the run's workspace."""
     if not artifact_ref:
         return "", False
     try:
         path = Path(artifact_ref).expanduser()
         if not path.is_absolute():
-            path = Path.cwd() / path
+            path = workspace / path
         if not path.is_file():
             return "", False
         text = path.read_text(encoding="utf-8", errors="replace")

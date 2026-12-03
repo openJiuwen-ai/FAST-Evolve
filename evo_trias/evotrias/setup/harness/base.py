@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from evotrias.enums_and_consts import InstallMode
@@ -33,6 +34,18 @@ class Harness(ABC):
     default_args: dict[str, tuple[str, set[str]]] = {}
     # environment variables injected at launch
     env: dict[str, str] = {}
+
+    # where setup installs this harness. A gateway harness has a fixed location, its
+    # instance's data root, and is always installed there; it is started on its own, never
+    # by the evotrias launcher. A coding agent harness keeps None: it is installed into the
+    # project directory setup runs in
+    @property
+    def workspace(self) -> Path | None:
+        """Fixed install root for gateway harnesses; None for per-project harnesses."""
+        return None
+
+    # paragraphs shown after a successful setup: what to know before the first run
+    setup_notes: tuple[str, ...] = ()
     # workspace directory the shared skills go to; users drop their problem skills here too
     skills_dir: str
     # (source under templates/, destination in the workspace, how it is installed)

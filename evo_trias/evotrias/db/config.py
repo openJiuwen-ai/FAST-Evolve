@@ -10,6 +10,7 @@ Everything is a default today; per-run customisation lands through the
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from evotrias.db import paths
 from evotrias.db.base import DBObject
@@ -121,6 +122,19 @@ class NotesConfig:
     error_prompt_limit: int = 10
 
 
+@dataclass
+class WorkspaceConfig:
+    """The directory the run was started from, recorded by ``configure_run``.
+
+    The run's outputs live in ``<root>/runs/<run_id>`` and the relative paths agents
+    report resolve against ``root``.  Empty means the controller's own cwd: claude and
+    opencode run the controller in the project, while on jiuwenswarm it runs in the
+    host's data root and each run names its project here.
+    """
+
+    root: str = ""
+
+
 class Config(DBObject):
     """Top-level run configuration grouped by solver.
 
@@ -135,6 +149,11 @@ class Config(DBObject):
     meta_evolve: MetaEvolveConfig = field(default_factory=MetaEvolveConfig)
     scheduler: SchedulerConfig = field(default_factory=SchedulerConfig)
     notes: NotesConfig = field(default_factory=NotesConfig)
+    workspace: WorkspaceConfig = field(default_factory=WorkspaceConfig)
+
+    def workspace_dir(self) -> Path:
+        """The run's workspace; the cwd when none was recorded."""
+        return Path(self.workspace.root) if self.workspace.root else Path.cwd()
 
     def __init__(self, run_id: str):
         super().__init__(paths.run_dir(run_id) / paths.CONFIG)

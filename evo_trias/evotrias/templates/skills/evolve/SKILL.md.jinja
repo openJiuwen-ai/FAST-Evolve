@@ -42,6 +42,10 @@ These templates are **exclusive** — they define the exact and complete content
 - Adding role descriptions ("You are the evotrias-init-explorer agent...")
 - Adding any prose, commentary, or context that is not a parameter line
 - Reordering lines or changing the key names
+{% if harness == "jiuwenswarm" %}
+
+On this host every dispatch is one `task_tool` call: `subagent_type` is the agent name, `task_description` is the filled template, and `{{ background_arg }}` is the flag named in the dispatch steps below. For evotrias-task-executor dispatches the host appends `run_id:` and `task_id:` lines to the end of `task_description` before the call runs; they are the executor's task assignment, so this is expected — do not remove them and do not dispatch again because of them.
+{% endif %}
 
 ### `task_description` Fidelity Constraint
 
@@ -93,7 +97,8 @@ Before any run creation or MCP call, determine and confirm the three run paramet
 2. Generate `run_id`: `<task_slug>_YYYYMMDDHHMMSS`.
    - Use the current local start time with second-level precision. Use the {{ tool.bash }} tool to execute `date +%Y%m%d%H%M%S`.
 3. Register the confirmed parameters with the controller:
-   - Call `configure_run(run_id, max_total_tasks=<MAX_TOTAL_TASKS>, lineage_root_number=<LINEAGE_ROOT_NUMBER>, max_concurrent_tasks=<MAX_CONCURRENT_TASKS>, task_description=<original user input>)` BEFORE any other controller MCP call for this run. The controller records all three values; they are locked for the rest of the run.
+   - Get the project root, the absolute path of the current working directory where `runs/` lives: use the {{ tool.bash }} tool to execute `pwd`.
+   - Call `configure_run(run_id, max_total_tasks=<MAX_TOTAL_TASKS>, lineage_root_number=<LINEAGE_ROOT_NUMBER>, max_concurrent_tasks=<MAX_CONCURRENT_TASKS>, task_description=<original user input>, workspace=<project root>)` BEFORE any other controller MCP call for this run. The controller records all three values and the project root; they are locked for the rest of the run. If it returns `configured: false` with a reason about `workspace` or `run_id`, fix that and call it again.
    - Store `dashboard.url` from the response when available. Print exactly one high-visibility startup banner, with a blank line before and after it:
 
      ```text
@@ -126,6 +131,9 @@ Wait for `evotrias-init-explorer` to complete before proceeding to Step 4.
 The MCP owns all batch sizing: `check_convergence` tells you how many tasks to create via `tasks_to_create`, and you dispatch exactly that many — never more, never fewer, never inferred. Any returned value, including 0, is a normal scheduling decision; on 0 dispatch nothing and keep looping.
 
 Task completion data is persisted by the controller as subagents record their attempts; notifications merely prompt the orchestrator to call `check_convergence` again.
+{% if harness == "jiuwenswarm" %}
+On this host there are no notifications: `evotrias_background_wait` returning finished executors plays that role (see the note at the end of the scheduling pseudocode).
+{% endif %}
 
 ### Data Flow
 
@@ -148,7 +156,11 @@ WHILE true:
   // evotrias-task-executor finishing. Without this gate the loop would hammer the
   // MCP in a tight cycle. The two exceptions: first_batch and just_after_meta.
   IF not first_batch and not just_after_meta:
+{% if harness == "jiuwenswarm" %}
+    wait for at least one evotrias-task-executor to finish: call `evotrias_background_wait`, and call it again while it reports nothing finished
+{% else %}
     wait for at least one evotrias-task-executor to finish
+{% endif %}
   just_after_meta = false
 
   // The first check_convergence call is mandatory: on first_batch the
@@ -191,6 +203,16 @@ WHILE true:
 END WHILE
 
 // After the while loop exits (action == budget_exhausted), wait for any still-running evotrias-task-executors to finish, finally do finalization (see Step 5).
+{% if harness == "jiuwenswarm" %}
+// On this host nothing tells you that an evotrias-task-executor finished;
+// `evotrias_background_wait` is how you learn it, both at the wait-gate and here.
+// It returns as soon as any background executor finishes, listing the finished
+// ones and how many are still running, or after its timeout with nothing
+// finished, in which case call it again. Here, call it until it reports 0 still
+// running. While any evotrias-task-executor is still running, never end your
+// reply: an ended reply stalls the run until the user writes again (the
+// executors keep running and their results wait for the next call).
+{% endif %}
 ```
 
 ### Compact Terminal Progress
@@ -258,6 +280,10 @@ Do not write a long run summary yourself. The deterministic report is written by
 runs/<run_id>/run_summary.md
 runs/<run_id>/run_summary.json
 ```
+{% if harness == "jiuwenswarm" %}
+
+Then deliver both files to the user with one `send_file_to_user` call whose `abs_file_path_list` is `finalize_result.report_ref` and `finalize_result.summary_ref`.
+{% endif %}
 
 ---
 

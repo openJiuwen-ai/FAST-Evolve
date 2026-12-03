@@ -24,11 +24,11 @@ from evotrias.hooks import broker
 from evotrias.mcp import mcp, public_tools
 from evotrias.setup.harness.base import Harness
 from evotrias.setup.harness.claude import ClaudeHarness
-from evotrias.setup.harness.opencode import OpencodeHarness
+from evotrias.setup.harness.jiuwenswarm import JiuwenswarmHarness
+from evotrias.setup.harness.registry import HARNESSES
 from evotrias.setup.install import render_jinja
 
 TEMPLATES = files("evotrias") / "templates"
-HARNESSES = [ClaudeHarness(), OpencodeHarness()]
 
 TEMPLATE_FILES = {
     "agents/evotrias-init-explorer.md.jinja",
@@ -41,6 +41,12 @@ TEMPLATE_FILES = {
     "claude/mcp.json",
     "opencode/opencode.json",
     "opencode/plugins/evotrias-bridge.ts",
+    "jiuwenswarm/config.yaml",
+    "jiuwenswarm/env",
+    "jiuwenswarm/extensions/evotrias_subagent_config/rail.py",
+    "jiuwenswarm/extensions/evotrias_background_dispatch/rail.py",
+    "jiuwenswarm/extensions_config.json",
+    "jiuwenswarm/mcp_state.json",
 }
 AGENT_NAMES = ("evotrias-init-explorer", "evotrias-meta-guidance-generator", "evotrias-task-executor")
 MASTER_SKILL = "skills/evolve/SKILL.md"
@@ -131,7 +137,7 @@ def test_legacy_python_wrapper_names_map_to_compact_mcp_names():
 
 
 def test_note_and_meta_commit_tools_keep_distinct_schemas():
-    registered = {tool.name: tool.input_schema for tool in asyncio.run(_protocol_tools())}
+    registered = {tool.name: tool.inputSchema for tool in asyncio.run(_protocol_tools())}
 
     note_fields = set(registered["commit_generated_note"]["properties"])
     meta_fields = set(registered["commit_meta_guidance"]["properties"])
@@ -159,6 +165,11 @@ def test_agent_frontmatter_matches_harness(rendered):
         if rendered.harness.name == "claude":
             assert set(metadata) == {"name", "description"}
             assert metadata["name"] == name
+        elif rendered.harness.name == "jiuwenswarm":
+            # the host's own fields; when_to_use tells the model when to delegate
+            assert set(metadata) == {"name", "description", "when_to_use"}
+            assert metadata["name"] == name
+            assert metadata["when_to_use"] == metadata["description"]
         else:
             # opencode names the agent after its file
             assert set(metadata) == {"description", "mode"}
@@ -170,12 +181,15 @@ def test_init_agent_uses_init_explore_skill(rendered):
     _, body = rendered.agent("evotrias-init-explorer")
 
     assert "`evotrias-init-explore`" in body
+    # name the loading tool: on jiuwenswarm the model otherwise reaches for search_skill (facts O-2)
+    assert f"use the {rendered.harness.tool_names['skill']} tool to load" in body
 
 
 def test_task_agent_uses_task_exec_skill(rendered):
     _, body = rendered.agent("evotrias-task-executor")
 
     assert "`evotrias-task-exec`" in body
+    assert f"use the {rendered.harness.tool_names['skill']} tool to load" in body
 
     task_skill = rendered.text(TASK_SKILL)
     for tool_name in TASK_MCP_TOOLS:
@@ -262,6 +276,60 @@ def test_meta_worker_is_foreground_reconciled_before_replenishment(rendered):
     assert wait_position < just_after_meta_position < continue_position
     assert continue_position < replenish_position
     assert f"`{rendered.harness.background_arg}: false`" in scheduling
+
+
+def test_configure_run_names_the_project_root(rendered):
+    # the controller may run elsewhere (jiuwenswarm: the host's data root), so every
+    # run names the directory its outputs go to
+    master = rendered.text(MASTER_SKILL)
+
+    assert f"use the {rendered.harness.tool_names['bash']} tool to execute `pwd`" in master
+    assert "task_description=<original user input>, workspace=<project root>)" in master
+
+
+def test_executor_wait_follows_the_harness(rendered):
+    master = rendered.text(MASTER_SKILL)
+    harness = rendered.harness
+
+    # every harness dispatches executors in the background, four at a time by default
+    assert f"evotrias-task-executor with `{harness.background_arg}: true`" in master
+    assert "| `MAX_CONCURRENT_TASKS` | Maximum number of evotrias-task-executors running in parallel | 4 |" in master
+
+    if harness.name == "jiuwenswarm":
+        scheduling = master.split("### Scheduling Pseudocode", 1)[1].split("### Compact Terminal Progress", 1)[0]
+        # nothing notifies the orchestrator: the extension's wait tool drives the wait-gate and the final drain
+        assert (
+            "to finish: call `evotrias_background_wait`, and call it again while it reports nothing finished"
+            in scheduling
+        )
+        assert "call it until it reports 0 still\n// running" in scheduling
+        # an ended reply is never woken up again (facts H-114)
+        assert "never end your\n// reply" in scheduling
+        # kept out of the numbered constraints, so other harnesses' numbering stays the same
+        assert "\n13. " not in master
+        # the host stamps the task assignment onto the prompt; the orchestrator must expect it
+        assert "appends `run_id:` and `task_id:` lines" in master
+    else:
+        assert "On this host" not in master
+        assert "evotrias_background_wait" not in master
+        assert "task_tool" not in master
+
+
+def test_jiuwenswarm_skill_tool_loads_by_name():
+    # ``skill_index`` only searches the library; ``skill_tool`` loads a skill by name (facts H-64)
+    assert JiuwenswarmHarness().tool_names["skill"] == "skill_tool"
+
+
+def test_only_jiuwenswarm_delivers_the_run_summaries_as_files(rendered):
+    # the Web UI's artifact list shows only files sent with send_file_to_user
+    report = rendered.text(MASTER_SKILL).split("### 5.3 Report", 1)[1].split("## Error Handling", 1)[0]
+
+    if rendered.harness.name == "jiuwenswarm":
+        assert "one `send_file_to_user` call" in report
+        for ref in ("report_ref", "summary_ref"):
+            assert f"`finalize_result.{ref}`" in report
+    else:
+        assert "send_file_to_user" not in report
 
 
 def test_rendered_templates_have_no_legacy_names(rendered):

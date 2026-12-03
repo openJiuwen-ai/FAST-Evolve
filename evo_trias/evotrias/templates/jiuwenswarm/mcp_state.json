@@ -1,0 +1,14 @@
+{
+  "mcp": {
+    "evotrias": {
+      "transport": "stdio",
+      "command": "python",
+      "args": ["-m", "evotrias.mcp"],
+      "env": {},
+      "enabled": false,
+      "integration_type": "stdio-mcp",
+      "server_id_scope": "mcp:evotrias",
+      "state": "connected"
+    }
+  }
+}
