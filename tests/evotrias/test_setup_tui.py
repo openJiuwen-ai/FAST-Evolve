@@ -13,10 +13,17 @@ from textual.widgets import ContentSwitcher, OptionList, Static
 
 from evotrias.enums_and_consts import InstallMode
 from evotrias.setup import install, setup_tui
+from evotrias.setup.harness.registry import HARNESSES
 from evotrias.setup.setup_tui import SetupApp
 from evotrias.setup.workspace import ACTIVE_HARNESS
 
-FOUND = {"claude": "2.1.226 (Claude Code)", "opencode": "1.18.23"}
+FOUND = {
+    "claude": "2.1.226 (Claude Code)",
+    "opencode": "1.18.23",
+    # jiuwenswarm has no --version: its detect() reports the installed
+    # distribution instead, which is what a found row shows.
+    "jiuwenswarm": "workswarm 0.2.8",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -110,10 +117,14 @@ def test_rows_show_version_current_and_not_found(tmp_path):
     app = SetupApp(tmp_path, _detector({"claude": FOUND["claude"]}))
 
     async def scenario(pilot):
-        await _until(pilot, lambda: len(app.versions) == 2)
+        await _until(pilot, lambda: len(app.versions) == len(HARNESSES))
         await _press_button(pilot, app, "continue")
         assert _page(app) == "select"
-        assert _rows(app) == [("claude 2.1.226 (Claude Code)", False), ("opencode current", True)]
+        assert _rows(app) == [
+            ("claude 2.1.226 (Claude Code)", False),
+            ("opencode current", True),
+            ("jiuwenswarm not found", True),
+        ]
         harnesses = app.query_one("#harnesses", OptionList)
         assert harnesses.highlighted == 0 and app.focused is harnesses
 
@@ -127,11 +138,20 @@ def test_choice_list_fills_in_while_detecting(tmp_path):
     async def scenario(pilot):
         await _press_button(pilot, app, "continue")
         assert _page(app) == "select"
-        assert _rows(app) == [("claude detecting…", True), ("opencode detecting…", True)]
+        assert _rows(app) == [
+            ("claude detecting…", True),
+            ("opencode detecting…", True),
+            ("jiuwenswarm detecting…", True),
+        ]
 
         gate.set()
-        await _until(pilot, lambda: len(app.versions) == 2)
-        assert _rows(app) == [("claude 2.1.226 (Claude Code)", False), ("opencode 1.18.23", False)]
+        await _until(pilot, lambda: len(app.versions) == len(HARNESSES))
+        assert _rows(app) == [
+            ("claude 2.1.226 (Claude Code)", False),
+            ("opencode 1.18.23", False),
+            # a fixed-workspace harness says where it installs: not into the welcome page's directory
+            (f"jiuwenswarm workswarm 0.2.8 → {HARNESSES[2].workspace}", False),
+        ]
         harnesses = app.query_one("#harnesses", OptionList)
         assert harnesses.highlighted == 0 and app.focused is harnesses
 
@@ -160,7 +180,7 @@ def test_only_the_current_harness_found(tmp_path):
     app = SetupApp(tmp_path, _detector({"claude": FOUND["claude"]}))
 
     async def scenario(pilot):
-        await _until(pilot, lambda: len(app.versions) == 2)
+        await _until(pilot, lambda: len(app.versions) == len(HARNESSES))
         await _press_button(pilot, app, "continue")
         assert _text(app, "#nothing-body").startswith(
             "This workspace is already set up for claude, the only harness found."
@@ -177,7 +197,7 @@ def test_selecting_a_harness_sets_the_workspace_up(tmp_path, name):
     app = SetupApp(tmp_path, _detector(FOUND))
 
     async def scenario(pilot):
-        await _until(pilot, lambda: len(app.versions) == 2)
+        await _until(pilot, lambda: len(app.versions) == len(HARNESSES))
         await _press_button(pilot, app, "continue")
         if name == "opencode":
             await pilot.press("down")
@@ -195,11 +215,33 @@ def test_selecting_a_harness_sets_the_workspace_up(tmp_path, name):
     assert any(rel.startswith(f".{name}/agents/") for rel in _files(tmp_path))
 
 
+def test_selecting_a_fixed_workspace_harness_installs_into_it(tmp_path):
+    # jiuwenswarm installs into its data root, not into the directory the TUI runs in.
+    app = SetupApp(tmp_path, _detector(FOUND))
+    data_root = HARNESSES[2].workspace
+
+    async def scenario(pilot):
+        await _until(pilot, lambda: len(app.versions) == len(HARNESSES))
+        await _press_button(pilot, app, "continue")
+        await pilot.press("down", "down")
+        await pilot.press("enter")
+        await _until(pilot, lambda: _page(app) == "done")
+        body = _text(app, "#done-body")
+        assert str(data_root) in body and "Restart the jiuwenswarm gateway" in body
+        assert 'run "evotrias"' not in body  # started on its own, not through evotrias
+        assert "Extensions > Connectors" in body  # the harness' setup notes follow
+        await _press_button(pilot, app, "exit")
+
+    _run(app, scenario)
+    assert (data_root / ACTIVE_HARNESS).read_text(encoding="utf-8") == "jiuwenswarm\n"
+    assert not (tmp_path / ACTIVE_HARNESS).exists()
+
+
 def test_quitting_before_setting_up_writes_nothing(tmp_path):
     app = SetupApp(tmp_path, _detector(FOUND))
 
     async def scenario(pilot):
-        await _until(pilot, lambda: len(app.versions) == 2)
+        await _until(pilot, lambda: len(app.versions) == len(HARNESSES))
         await _press_button(pilot, app, "continue")
         await pilot.press("escape")
 
@@ -216,7 +258,7 @@ def test_a_failing_step_is_shown_and_exits_1(monkeypatch, tmp_path):
     app = SetupApp(tmp_path, _detector(FOUND))
 
     async def scenario(pilot):
-        await _until(pilot, lambda: len(app.versions) == 2)
+        await _until(pilot, lambda: len(app.versions) == len(HARNESSES))
         await _press_button(pilot, app, "continue")
         await pilot.press("enter")
         await _until(pilot, lambda: "✗" in _text(app, "#steps"))

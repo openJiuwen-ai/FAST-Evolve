@@ -1,0 +1,16 @@
+{
+  "evotrias_subagent_config": {
+    "name": "evotrias_subagent_config",
+    "class_name": "EvotriasSubagentConfigRail",
+    "enabled": true,
+    "description": "evotrias: complete the subagent settings of evotrias' agents for dispatch through task_tool.",
+    "priority": 50
+  },
+  "evotrias_background_dispatch": {
+    "name": "evotrias_background_dispatch",
+    "class_name": "EvotriasBackgroundDispatchRail",
+    "enabled": true,
+    "description": "evotrias: background dispatch for task_tool, plus a tool that waits for any background dispatch.",
+    "priority": 50
+  }
+}

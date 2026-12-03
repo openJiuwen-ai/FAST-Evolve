@@ -12,7 +12,9 @@ from evotrias.setup.workspace import read_active_harness
 
 
 def setup_cmd(name: str, workspace: Path) -> int:
-    """Set ``workspace`` up for the harness ``name``; 1 without writing anything if it is not found."""
+    """Install the harness ``name`` into ``workspace`` (or fixed workspace for gateways).
+
+    Returns 0 when the harness is installed, otherwise 1."""
     harness = get_harness(name)
     found = harness.detect()
     if found is None:
@@ -22,14 +24,21 @@ def setup_cmd(name: str, workspace: Path) -> int:
             file=sys.stderr,
         )
         return 1
-    previous = read_active_harness(workspace)
+    target = harness.workspace or workspace
+    where = "this directory" if harness.workspace is None else str(target)
+    previous = read_active_harness(target)
     if previous is not None:
         print(
-            f"warning: this directory is already set up for {previous}; setting it up for {harness.name}.",
+            f"warning: {where} is already set up for {previous}; setting it up for {harness.name}.",
             file=sys.stderr,
         )
-    for _step in install(harness, workspace):
+    for _step in install(harness, target):
         pass
     print(f"Set up for {harness.name} ({found}).")
-    print('Run "evotrias" to start.')
+    if harness.workspace is not None:
+        print(f"Installed into {target}. Restart the {harness.name} gateway if it is already running.")
+    for note in harness.setup_notes:
+        print(note)
+    if harness.workspace is None:
+        print('Run "evotrias" to start.')
     return 0

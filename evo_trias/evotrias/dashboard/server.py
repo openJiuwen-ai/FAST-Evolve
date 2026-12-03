@@ -144,7 +144,7 @@ def build_snapshot(run_id: str) -> dict[str, Any]:
     best = _best_record(progress, attempt_index)
     running_tasks = list(pool.running)
     agents = _build_agents(
-        public_run_dir=paths.public_run_dir(run_id),
+        public_run_dir=paths.public_run_dir(run_id, Config(run_id).workspace.root),
         running=pool.running,
         attempts=attempts,
         task_contexts=task_contexts,

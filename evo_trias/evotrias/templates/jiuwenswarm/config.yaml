@@ -1,0 +1,75 @@
+# --- EvoTrias harness registration (merged by `evotrias setup`) ---
+# Safe to re-run: the merge is idempotent and preserves your comments.
+
+# No mcp section: the Web UI's connectors do not read this file's MCP servers.  The
+# evotrias MCP server is registered as a connector in <agent workspace>/mcp/state.json.
+
+react:
+  # custom agents are only dispatchable when registered here with enabled: true
+  subagents:
+    evotrias-task-executor:
+      enabled: true
+    evotrias-init-explorer:
+      enabled: true
+    evotrias-meta-guidance-generator:
+      enabled: true
+  # Off: every dispatch goes through task_tool (background dispatch comes from the
+  # evotrias_background_dispatch extension).  With the runtime on,
+  # task_tool only accepts the host's own synchronous agent types and custom agents
+  # would have to go through subagent_spawn instead; the runtime also adds a
+  # delegation policy that tells the model to do locally whatever its next step
+  # waits on -- which is exactly how the skill hands work to init-explorer, so the
+  # orchestrator was observed doing that work itself.
+  subagent_runtime:
+    enabled: false
+
+hooks:
+  # The host runs a command hook as `<shell> -c <command>`, so the shell is the `python`
+  # the host finds on its PATH and the command is Python code: no bash is involved on any
+  # platform.  Start the host in an environment where that python has evotrias.  Any
+  # exit code but 2 ("block the tool call") leaves the tool call alone, and the hook
+  # entry never exits with 2.
+  PreToolUse:
+    - matcher: "task_tool|tool_call"
+      hooks:
+        - type: command
+          command: "import sys; from evotrias.hooks.__main__ import main; sys.exit(main(['jiuwenswarm', 'pre_tool_use']))"
+          timeout: 30
+          shell: python
+  PostToolUse:
+    - matcher: "task_tool|tool_call|mcp_evotrias_configure_run|mcp_evotrias_select_parent|evotrias_background_wait"
+      hooks:
+        - type: command
+          command: "import sys; from evotrias.hooks.__main__ import main; sys.exit(main(['jiuwenswarm', 'post_tool_use']))"
+          timeout: 30
+          shell: python
+  # A dispatch that raises (a call-level deadline, say) arrives here as well as at
+  # PostToolUse; the executor may have recorded its work anyway, so it is settled
+  # from its attempts rather than left holding a concurrency slot.
+  PostToolUseFailure:
+    - matcher: "task_tool|tool_call"
+      hooks:
+        - type: command
+          command: "import sys; from evotrias.hooks.__main__ import main; sys.exit(main(['jiuwenswarm', 'post_tool_use_failure']))"
+          timeout: 30
+          shell: python
+  Stop:
+    - matcher: "*"
+      hooks:
+        - type: command
+          command: "import sys; from evotrias.hooks.__main__ import main; sys.exit(main(['jiuwenswarm', 'stop']))"
+          timeout: 30
+          shell: python
+
+permissions:
+  # defensive: the permission engine ships disabled (everything allowed); these
+  # entries only matter for users who enabled it, keeping unattended evolution
+  # runs free of approval prompts
+  tools:
+    task_tool: allow
+    evotrias_background_wait: allow
+    bash: allow
+    send_file_to_user: allow
+  rules:
+    - tools: ["mcp_evotrias_.*"]
+      action: allow

@@ -64,12 +64,13 @@ Registers the parameters of a run. Must be called before any other tool for the 
 | `lineage_root_number` | integer | | `4` | Number of initial exploration directions, i.e. lineage root tasks; minimum 1 |
 | `max_concurrent_tasks` | integer | | `4` | Maximum number of parallel tasks; minimum 1 |
 | `task_description` | string | | `""` | The original task description submitted by the user |
+| `workspace` | string | | `""` | Absolute path of the caller's working directory: the project whose `runs/<run_id>/` holds the run's outputs, and against which relative paths reported by agents resolve. Empty uses the MCP server's working directory. Must be an existing directory |
 
 **Returns**
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `configured` | boolean | Whether this call wrote the configuration; `false` if a configuration already exists |
+| `configured` | boolean | Whether this call wrote the configuration; `false` if a configuration already exists, if `workspace` is not an existing absolute directory, or if `run_id` already belongs to a run started from another directory (`message` says which) |
 | `message` | string | Result message |
 | `max_total_tasks` | integer | Effective task limit |
 | `lineage_root_number` | integer | Effective number of initial directions |

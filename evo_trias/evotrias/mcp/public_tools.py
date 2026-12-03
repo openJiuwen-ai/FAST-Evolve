@@ -64,6 +64,7 @@ def evolve_configure_run(
     lineage_root_number: int = 4,
     max_concurrent_tasks: int = 4,
     task_description: str = "",
+    workspace: str = "",
 ) -> dict[str, Any]:
     """Configure evolution run parameters before starting tasks.
 
@@ -80,6 +81,7 @@ def evolve_configure_run(
             "lineage_root_number": lineage_root_number,
             "max_concurrent_tasks": max_concurrent_tasks,
         },
+        workspace=workspace,
     )
     return {
         "configured": configured,

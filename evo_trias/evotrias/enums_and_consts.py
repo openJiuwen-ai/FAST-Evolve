@@ -44,4 +44,6 @@ class InstallMode(Enum):
 
     RENDER_JINJA = "render_jinja"  # *.jinja rendered without the suffix, other files copied; overwrites
     MERGE_JSON = "merge_json"  # merged into the workspace's existing JSON
+    MERGE_YAML = "merge_yaml"  # merged into the workspace's existing YAML, preserving comments
+    MERGE_DOTENV = "merge_dotenv"  # KEY=VALUE lines set in the workspace's dotenv file, other lines kept
     OVERWRITE = "overwrite"  # copied byte for byte; overwrites
