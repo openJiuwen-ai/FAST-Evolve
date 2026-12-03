@@ -15,6 +15,7 @@ import pytest
 from evotrias import cli
 from evotrias.setup import setup_tui
 from evotrias.setup.harness.claude import ClaudeHarness
+from evotrias.setup.harness.jiuwenswarm import JiuwenswarmHarness
 from evotrias.setup.harness.opencode import OpencodeHarness
 from evotrias.setup.workspace import ACTIVE_HARNESS
 
@@ -138,6 +139,23 @@ def test_setup_over_an_existing_workspace_warns_and_continues(monkeypatch, works
     assert (workspace / ACTIVE_HARNESS).read_text(encoding="utf-8") == "opencode\n"
 
 
+def test_setup_of_a_fixed_workspace_harness_installs_there_wherever_it_runs(monkeypatch, workspace, capsys):
+    # jiuwenswarm's unit of installation is the host instance (its data root), not
+    # the directory setup happens to run in.
+    monkeypatch.setattr(JiuwenswarmHarness, "detect", lambda self: "workswarm 0.2.8")
+    data_root = JiuwenswarmHarness().workspace
+
+    assert cli.main(["setup", "jiuwenswarm"]) == 0
+
+    assert capsys.readouterr().out == (
+        "Set up for jiuwenswarm (workswarm 0.2.8).\n"
+        f"Installed into {data_root}. Restart the jiuwenswarm gateway if it is already running.\n"
+        + "".join(f"{note}\n" for note in JiuwenswarmHarness.setup_notes)
+    )
+    assert (data_root / ACTIVE_HARNESS).read_text(encoding="utf-8") == "jiuwenswarm\n"
+    assert list(workspace.iterdir()) == []
+
+
 # ---- launcher ----
 
 
@@ -163,6 +181,27 @@ def platform(request, monkeypatch):
 def test_launch_without_workspace(capsys):
     assert cli.main([]) == 1
     assert capsys.readouterr().err == 'No EvoTrias workspace here. Run "evotrias setup" first.\n'
+
+
+def test_launch_does_not_fall_back_to_a_fixed_workspace_harness(platform, capsys):
+    # jiuwenswarm is set up in its data root, but it is started on its own, not by evotrias.
+    _bind(JiuwenswarmHarness().workspace, "jiuwenswarm")
+
+    assert cli.main([]) == 1
+
+    assert capsys.readouterr().err == 'No EvoTrias workspace here. Run "evotrias setup" first.\n'
+    assert platform.calls == []
+
+
+def test_launch_refuses_a_fixed_workspace_harness_even_from_its_workspace(platform, monkeypatch, capsys):
+    data_root = JiuwenswarmHarness().workspace
+    _bind(data_root, "jiuwenswarm")
+    monkeypatch.chdir(data_root)
+
+    assert cli.main([]) == 1
+
+    assert capsys.readouterr().err == "jiuwenswarm is not started through evotrias; start it on its own.\n"
+    assert platform.calls == []
 
 
 def test_launch_with_unknown_bound_harness(workspace, capsys):

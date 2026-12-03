@@ -41,6 +41,7 @@ def configure_run(
     run_id: str,
     task_info: dict[str, Any],
     configs: dict[str, Any],
+    workspace: str = "",
 ) -> tuple[bool, Config, str]:
     """Write ``config.json`` and ``run_state.json`` once for a new run.
 
@@ -48,10 +49,27 @@ def configure_run(
     run already has a config; ``config`` is then the locked on-disk value.
     Environment overrides are resolved here, once, so the persisted file is
     the complete configuration for the rest of the run.
+
+    ``workspace`` is the absolute path of the directory the run is started from;
+    the run's outputs live under it (``Config.workspace``).  Empty keeps the
+    controller's cwd.  A path that is not an existing directory is refused, and
+    nothing is written.
     """
-    if Config(run_id).created_at:
-        return False, Config(run_id), "Run already configured for this run_id; configuration locked."
+    resolved, problem = _resolve_workspace(workspace)
+    if problem:
+        return False, Config(run_id), problem
+    existing = Config(run_id)
+    if existing.created_at:
+        if _same_workspace(existing.workspace.root, resolved):
+            return False, existing, "Run already configured for this run_id; configuration locked."
+        return (
+            False,
+            existing,
+            f"run_id {run_id} already belongs to a run started from {existing.workspace.root or 'another directory'}; "
+            "generate a new run_id for this run.",
+        )
     with Config(run_id) as config:
+        config.workspace.root = resolved
         config.budget.max_total_tasks = int(configs["max_total_tasks"])
         config.scheduler.lineage_root_number = max(int(configs["lineage_root_number"]), 1)
         config.scheduler.max_concurrent_tasks = max(int(configs["max_concurrent_tasks"]), 1)
@@ -208,7 +226,7 @@ def record_attempt(
     attempts = Attempts(run_id)
     notes = NotesManager(run_id, config.notes)
     context = TaskContexts(run_id).get(task_id) or TaskContext(task_id=task_id)
-    verification_result = _load_verification_result(verification_result_ref)
+    verification_result = _load_verification_result(verification_result_ref, config.workspace_dir())
     resolved_artifact_ref = str(artifact_ref or verification_result.get("artifact_ref") or "")
     if not resolved_artifact_ref:
         raise ValueError("artifact_ref must be supplied or present in verification_result_ref JSON.")
@@ -628,11 +646,30 @@ def _bool_from_env(env_name: str, default: bool) -> bool:
     return default
 
 
-def _load_verification_result(verification_result_ref: str) -> dict[str, Any]:
-    """Load verifier JSON from an absolute path or cwd-relative reference."""
+def _resolve_workspace(raw: str) -> tuple[str, str]:
+    """``(absolute workspace, "")`` for a usable ``raw``, else ``("", reason)``; empty stays empty."""
+    text = (raw or "").strip()
+    if not text:
+        return "", ""
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        return "", f"workspace must be an absolute path, got {raw!r}."
+    if not path.is_dir():
+        return "", f"workspace {raw!r} is not an existing directory."
+    return path.resolve().as_posix(), ""
+
+
+def _same_workspace(recorded: str, requested: str) -> bool:
+    if not recorded or not requested:
+        return recorded == requested
+    return os.path.normcase(recorded) == os.path.normcase(requested)
+
+
+def _load_verification_result(verification_result_ref: str, workspace: Path) -> dict[str, Any]:
+    """Load verifier JSON from an absolute path or one relative to the run's workspace."""
     path = Path(verification_result_ref).expanduser()
     if not path.is_absolute():
-        path = Path.cwd() / path
+        path = workspace / path
     with path.open("r", encoding="utf-8") as handle:
         data = json.load(handle)
     if not isinstance(data, dict):

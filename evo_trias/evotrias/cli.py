@@ -65,6 +65,10 @@ def _launch(user_args: list[str]) -> int:
             file=sys.stderr,
         )
         return 1
+    if harness.workspace is not None:
+        # a harness installed into its own instance is started on its own, never through evotrias
+        print(f"{harness.name} is not started through evotrias; start it on its own.", file=sys.stderr)
+        return 1
     command = harness.launch_command(user_args)
     # resolve first: on Windows a bare name only finds .exe, not npm's .cmd shims
     path = shutil.which(harness.executable)

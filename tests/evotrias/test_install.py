@@ -11,16 +11,19 @@ import pytest
 import yaml
 from jinja2 import UndefinedError
 
-from evotrias.enums_and_consts import InstallMode
+from evotrias.enums_and_consts import MCP_SERVER_NAME, InstallMode
 from evotrias.setup.harness.claude import ClaudeHarness
+from evotrias.setup.harness.jiuwenswarm import JiuwenswarmHarness
 from evotrias.setup.harness.opencode import OpencodeHarness
 from evotrias.setup.harness.registry import HARNESSES
 from evotrias.setup.install import (
     STRATEGIES,
     TEMPLATES,
     install,
+    merge_dotenv,
     merge_json,
     merge_json_data,
+    merge_yaml,
     overwrite,
     render_jinja,
 )
@@ -208,6 +211,18 @@ def test_merge_json_replaces_unusable_user_file(tmp_path, log, content):
     assert log.warnings  # the user's content is dropped, so say so in the log
 
 
+def test_merge_json_keeps_a_user_file_written_with_a_bom(tmp_path, log):
+    # PowerShell writes UTF-8 with a BOM; reading that as unusable would drop the user's records
+    src, dst = tmp_path / "t.json", tmp_path / "state.json"
+    _write(src, '{"a": 1}')
+    dst.write_bytes(b"\xef\xbb\xbf" + b'{"z": 0}')
+
+    merge_json(src, dst, {})
+
+    assert json.loads(dst.read_text(encoding="utf-8")) == {"z": 0, "a": 1}
+    assert not log.warnings
+
+
 def test_overwrite_copies_bytes(tmp_path):
     src, dst = tmp_path / "bridge.ts", tmp_path / "ws" / "plugins" / "bridge.ts"
     src.write_bytes(b"line\r\n")
@@ -216,6 +231,126 @@ def test_overwrite_copies_bytes(tmp_path):
     overwrite(src, dst, {})
 
     assert dst.read_bytes() == b"line\r\n"
+
+
+# ---- strategies: merge_yaml ----
+
+_HOOK_TEMPLATE = """\
+hooks:
+  PreToolUse:
+    - matcher: "task_tool"
+      hooks:
+        - type: command
+          command: "python -m evotrias.hooks jiuwenswarm pre_tool_use"
+"""
+
+
+def _pre_tool_use(path) -> list:
+    return yaml.safe_load(path.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+
+
+def test_merge_yaml_keeps_the_users_own_hooks_and_comments(tmp_path):
+    src, dst = tmp_path / "config.yaml", tmp_path / "config.yaml.user"
+    _write(src, _HOOK_TEMPLATE)
+    _write(
+        dst,
+        "# my instance\n"
+        "hooks:\n"
+        "  PreToolUse:\n"
+        "    - matcher: '*'  # audit everything\n"
+        "      hooks:\n"
+        "        - type: command\n"
+        "          command: my-audit\n",
+    )
+
+    merge_yaml(src, dst, {})
+    merge_yaml(src, dst, {})  # a second setup adds nothing
+
+    text = dst.read_text(encoding="utf-8")
+    assert "# my instance" in text and "# audit everything" in text
+    commands = [entry["hooks"][0]["command"] for entry in _pre_tool_use(dst)]
+    assert commands == ["my-audit", "python -m evotrias.hooks jiuwenswarm pre_tool_use"]
+
+
+def test_merge_yaml_skips_write_when_nothing_changes(tmp_path):
+    src, dst = tmp_path / "config.yaml", tmp_path / "data" / "config.yaml"
+    _write(src, _HOOK_TEMPLATE)
+    merge_yaml(src, dst, {})
+    _write(dst, dst.read_text(encoding="utf-8") + "# a comment the user added\n")
+    before = dst.read_bytes()
+
+    merge_yaml(src, dst, {})
+
+    assert dst.read_bytes() == before
+
+
+def test_merge_yaml_leaves_an_unparseable_file_alone(tmp_path, capsys):
+    src, dst = tmp_path / "config.yaml", tmp_path / "config.yaml.user"
+    _write(src, _HOOK_TEMPLATE)
+    _write(dst, "hooks: [unclosed\n")
+
+    merge_yaml(src, dst, {})
+
+    assert dst.read_text(encoding="utf-8") == "hooks: [unclosed\n"
+    assert "Merge the following into it by hand" in capsys.readouterr().err
+
+
+# ---- strategies: merge_dotenv ----
+
+_DOTENV_TEMPLATE = "# explained in the template\nA_TIMEOUT=3600\nB_TIMEOUT=3600\n"
+
+
+def test_merge_dotenv_creates_a_missing_file_without_the_templates_comments(tmp_path):
+    src, dst = tmp_path / "env", tmp_path / "config" / ".env"
+    _write(src, _DOTENV_TEMPLATE)
+
+    merge_dotenv(src, dst, {})
+
+    assert dst.read_text(encoding="utf-8") == "A_TIMEOUT=3600\nB_TIMEOUT=3600\n"
+
+
+def test_merge_dotenv_sets_keys_in_place_and_keeps_every_other_line(tmp_path):
+    src, dst = tmp_path / "env", tmp_path / ".env"
+    _write(src, _DOTENV_TEMPLATE)
+    _write(dst, "# model\nAPI_KEY=secret\nexport A_TIMEOUT=300\n\nPORT=19001")
+
+    merge_dotenv(src, dst, {})
+
+    assert dst.read_text(encoding="utf-8") == (
+        "# model\nAPI_KEY=secret\nA_TIMEOUT=3600\n\nPORT=19001\nB_TIMEOUT=3600\n"
+    )
+
+
+def test_merge_dotenv_keeps_crlf_line_endings(tmp_path):
+    src, dst = tmp_path / "env", tmp_path / ".env"
+    _write(src, _DOTENV_TEMPLATE)
+    dst.write_bytes(b"API_KEY=secret\r\nA_TIMEOUT=300\r\n")
+
+    merge_dotenv(src, dst, {})
+
+    assert dst.read_bytes() == b"API_KEY=secret\r\nA_TIMEOUT=3600\r\nB_TIMEOUT=3600\r\n"
+
+
+def test_merge_dotenv_updates_every_assignment_of_a_key(tmp_path):
+    # dotenv lets the last assignment win; leaving an earlier stale one would only confuse
+    src, dst = tmp_path / "env", tmp_path / ".env"
+    _write(src, _DOTENV_TEMPLATE)
+    _write(dst, "A_TIMEOUT=1\nA_TIMEOUT=2\nB_TIMEOUT=3600\n")
+
+    merge_dotenv(src, dst, {})
+
+    assert dst.read_text(encoding="utf-8") == "A_TIMEOUT=3600\nA_TIMEOUT=3600\nB_TIMEOUT=3600\n"
+
+
+def test_merge_dotenv_skips_write_when_nothing_changes(tmp_path):
+    src, dst = tmp_path / "env", tmp_path / ".env"
+    _write(src, _DOTENV_TEMPLATE)
+    _write(dst, "B_TIMEOUT=3600\nA_TIMEOUT=3600\n")
+    before = dst.stat().st_mtime_ns
+
+    merge_dotenv(src, dst, {})
+
+    assert dst.stat().st_mtime_ns == before
 
 
 def test_every_install_mode_has_a_strategy():
@@ -243,6 +378,19 @@ EXPECTED_FILES = {
         *(f".opencode/{rel}" for rel in SHARED_FILES),
         "opencode.json",
         ".opencode/plugins/evotrias-bridge.ts",
+        ".evotrias/active_harness",
+    },
+    # jiuwenswarm installs into the host instance's data root (its fixed workspace):
+    # skills and agent definitions under the host's agent workspace, config at the root.
+    "jiuwenswarm": {
+        *(f"agent/workspace/.jiuwenswarm/{rel}" for rel in SHARED_FILES if rel.startswith("agents/")),
+        *(f"agent/workspace/{rel}" for rel in SHARED_FILES if rel.startswith("skills/")),
+        "config/config.yaml",
+        "config/.env",
+        "agent/workspace/extensions/evotrias_subagent_config/rail.py",
+        "agent/workspace/extensions/evotrias_background_dispatch/rail.py",
+        "agent/workspace/extensions/extensions_config.json",
+        "agent/workspace/mcp/state.json",
         ".evotrias/active_harness",
     },
 }
@@ -309,6 +457,135 @@ def test_opencode_files_equal_templates_in_empty_workspace(tmp_path):
     assert _json(tmp_path / "opencode.json") == _template_json("opencode/opencode.json")
     bridge = (TEMPLATES / "opencode/plugins/evotrias-bridge.ts").read_bytes()
     assert (tmp_path / ".opencode/plugins/evotrias-bridge.ts").read_bytes() == bridge
+
+
+def test_jiuwenswarm_workspace_is_the_data_root(tmp_path, monkeypatch):
+    # The whole host instance is the unit of installation: its config, hooks and
+    # skill library are instance-wide.  The root follows the host's own
+    # JIUWENSWARM_DATA_DIR / JIUWENSWARM_HOME contract.
+    data_root = tmp_path / "elsewhere"
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(data_root))
+    harness = JiuwenswarmHarness()
+
+    _install(harness, harness.workspace)
+
+    assert harness.workspace == data_root
+    assert (data_root / "agent/workspace/skills/evolve/SKILL.md").is_file()
+    assert (data_root / "agent/workspace/.jiuwenswarm/agents/evotrias-task-executor.md").is_file()
+    assert "evotrias" in (data_root / "config/config.yaml").read_text(encoding="utf-8")
+    assert (data_root / ".evotrias/active_harness").read_text(encoding="utf-8") == "jiuwenswarm\n"
+
+
+def test_jiuwenswarm_data_root_follows_jiuwenswarm_home(tmp_path, monkeypatch):
+    monkeypatch.delenv("JIUWENSWARM_DATA_DIR", raising=False)
+    monkeypatch.setenv("JIUWENSWARM_HOME", str(tmp_path / "fakehome"))
+
+    assert JiuwenswarmHarness().workspace == tmp_path / "fakehome" / ".jiuwenswarm"
+
+
+def test_per_project_harnesses_have_no_fixed_workspace():
+    assert ClaudeHarness().workspace is None
+    assert OpencodeHarness().workspace is None
+
+
+def test_jiuwenswarm_setup_twice_keeps_one_hook_per_event():
+    # Every setup renders the same entries (no interpreter path in them), so each event
+    # keeps exactly one evotrias hook; two would make the host run it twice.
+    harness = JiuwenswarmHarness()
+    _install(harness, harness.workspace)
+
+    _install(harness, harness.workspace)
+
+    hooks = yaml.safe_load((harness.workspace / "config/config.yaml").read_text(encoding="utf-8"))["hooks"]
+    for event, entries in hooks.items():
+        ours = [entry for entry in entries if "evotrias.hooks" in json.dumps(entry)]
+        assert len(ours) == 1, event
+
+
+def test_jiuwenswarm_setup_writes_no_interpreter_path(tmp_path, monkeypatch):
+    # The user starts the host in the environment that has evotrias; setup names none.
+    monkeypatch.setattr("sys.executable", str(tmp_path / "setup-env-7f3a" / "python.exe"))
+    harness = JiuwenswarmHarness()
+
+    _install(harness, harness.workspace)
+
+    for path in harness.workspace.rglob("*"):
+        if path.is_file():
+            assert "setup-env-7f3a" not in path.read_text(encoding="utf-8", errors="replace"), path
+
+
+def test_jiuwenswarm_hooks_run_in_the_python_on_path_without_a_shell():
+    # The host runs `<shell> -c <command>`: the shell is the python on the host's PATH and
+    # the command is Python code, so no bash is needed on any platform.
+    harness = JiuwenswarmHarness()
+    _install(harness, harness.workspace)
+
+    hooks = yaml.safe_load((harness.workspace / "config/config.yaml").read_text(encoding="utf-8"))["hooks"]
+    for event, entries in hooks.items():
+        [hook] = [hook for entry in entries for hook in entry["hooks"]]
+        assert hook["shell"] == "python", event
+        compile(hook["command"], event, "exec")
+        assert "evotrias.hooks" in hook["command"], event
+
+
+def test_jiuwenswarm_writes_its_timeouts_into_the_hosts_dotenv(tmp_path):
+    # The host reads <data root>/config/.env at start-up, however it is launched.
+    harness = JiuwenswarmHarness()
+    env_file = harness.workspace / "config/.env"
+    _write(env_file, "API_KEY=secret\n")
+
+    _install(harness, harness.workspace)
+
+    lines = env_file.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "API_KEY=secret"
+    assert {
+        "OPENJIUWEN_SUBAGENT_TASK_TIMEOUT_S=3600",
+        "DEFAULT_TOOL_CALL_TIMEOUT=3600",
+        "JW_EXECUTE_CMD_MAX_TIMEOUT=3600",
+    } <= set(lines)
+
+
+def test_jiuwenswarm_installs_its_extensions_beside_the_users_own(tmp_path):
+    # The host loads rail extensions from <agent workspace>/extensions/<name>/rail.py,
+    # as registered in extensions_config.json; the user's own extensions stay registered.
+    harness = JiuwenswarmHarness()
+    extensions = harness.workspace / "agent/workspace/extensions"
+    mine = {"name": "mine", "class_name": "MineRail", "enabled": False, "description": "", "priority": 10}
+    _write(extensions / "extensions_config.json", json.dumps({"mine": mine}))
+
+    _install(harness, harness.workspace)
+    _install(harness, harness.workspace)
+
+    for name in ("evotrias_subagent_config", "evotrias_background_dispatch"):
+        rail = (TEMPLATES / f"jiuwenswarm/extensions/{name}/rail.py").read_bytes()
+        assert (extensions / f"{name}/rail.py").read_bytes() == rail
+    registered = _json(extensions / "extensions_config.json")
+    assert registered == {"mine": mine, **_template_json("jiuwenswarm/extensions_config.json")}
+    assert registered["evotrias_subagent_config"]["enabled"] is True
+    assert registered["evotrias_background_dispatch"]["enabled"] is True
+
+
+def test_jiuwenswarm_registers_its_mcp_server_as_a_connector_beside_the_users_own(tmp_path):
+    # The Web UI lists connectors from <agent workspace>/mcp/state.json, not from
+    # config.yaml; the record carries no arguments, so the server starts in the data root.
+    harness = JiuwenswarmHarness()
+    state_file = harness.workspace / "agent/workspace/mcp/state.json"
+    other = {"transport": "stdio", "command": "uvx", "args": ["other"], "state": "connected"}
+    _write(state_file, json.dumps({"version": 7, "mcp": {"other": other}, "mounts": {"m": {"k": 1}}}))
+
+    _install(harness, harness.workspace)
+
+    state = _json(state_file)
+    assert state["version"] == 7  # the host's own bookkeeping is left alone
+    assert state["mounts"] == {"m": {"k": 1}}
+    assert state["mcp"]["other"] == other
+    record = state["mcp"][MCP_SERVER_NAME]
+    assert record["command"] == "python"
+    assert record["args"] == ["-m", "evotrias.mcp"]
+    assert record["server_id_scope"] == f"mcp:{MCP_SERVER_NAME}"
+    assert (record["transport"], record["state"]) == ("stdio", "connected")
+    config = yaml.safe_load((harness.workspace / "config/config.yaml").read_text(encoding="utf-8"))
+    assert "mcp" not in config
 
 
 def test_claude_install_keeps_user_config(tmp_path):

@@ -11,6 +11,7 @@ import pytest
 from evotrias.enums_and_consts import InstallMode
 from evotrias.setup.harness import base
 from evotrias.setup.harness.claude import ClaudeHarness
+from evotrias.setup.harness.jiuwenswarm import JiuwenswarmHarness
 from evotrias.setup.harness.opencode import OpencodeHarness
 from evotrias.setup.harness.registry import HARNESSES, get_harness
 
@@ -115,17 +116,22 @@ def test_detect_returns_none_when_version_fails(fake_run, result):
 
 
 def test_registry_lists_harnesses_in_setup_order():
-    assert [harness.name for harness in HARNESSES] == ["claude", "opencode"]
+    assert [harness.name for harness in HARNESSES] == ["claude", "opencode", "jiuwenswarm"]
 
 
 def test_get_harness_by_name():
     assert isinstance(get_harness("claude"), ClaudeHarness)
     assert isinstance(get_harness("opencode"), OpencodeHarness)
+    assert isinstance(get_harness("jiuwenswarm"), JiuwenswarmHarness)
 
 
 def test_get_unknown_harness_lists_known_names():
-    with pytest.raises(ValueError, match=r"unknown harness 'claud'; expected one of \['claude', 'opencode'\]"):
+    known = [harness.name for harness in HARNESSES]
+
+    with pytest.raises(ValueError) as raised:
         get_harness("claud")
+
+    assert str(raised.value) == f"unknown harness 'claud'; expected one of {known}"
 
 
 def test_skills_dir_is_where_shared_skills_install():

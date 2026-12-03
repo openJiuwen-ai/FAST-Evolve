@@ -40,3 +40,16 @@ def log(monkeypatch):
     rec = _Recorder()
     monkeypatch.setattr(io, "logger", rec)
     return rec
+
+
+@pytest.fixture(autouse=True)
+def _jiuwenswarm_data_root(monkeypatch, tmp_path_factory):
+    """Point jiuwenswarm's data root at a throwaway directory for every test.
+
+    jiuwenswarm's fixed workspace is the host's data root (``~/.jiuwenswarm`` by
+    default): setup writes there and the launcher falls back to it, so a test must
+    never see -- or write into -- the developer's real instance.  Tests that care
+    about the root set it themselves.
+    """
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path_factory.mktemp("jiuwenswarm-data")))
+    monkeypatch.delenv("JIUWENSWARM_HOME", raising=False)

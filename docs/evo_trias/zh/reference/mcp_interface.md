@@ -64,12 +64,13 @@ evotrias-meta-guidance-generator
 | `lineage_root_number` | integer | | `4` | 初始探索方向数，即谱系根任务数，最小为 1 |
 | `max_concurrent_tasks` | integer | | `4` | 最大并行任务数，最小为 1 |
 | `task_description` | string | | `""` | 用户提交的原始任务描述 |
+| `workspace` | string | | `""` | 调用方工作目录的绝对路径：这个运行的产物放在它下面的 `runs/<run_id>/`，agent 报告的相对路径也按它解析。为空时用 MCP 服务的工作目录。必须是已存在的目录 |
 
 **返回值**
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `configured` | boolean | 本次调用是否写入了配置；配置已存在时为 `false` |
+| `configured` | boolean | 本次调用是否写入了配置；配置已存在、`workspace` 不是已存在的绝对路径目录、或者 `run_id` 已属于从另一个目录发起的运行时为 `false`（原因见 `message`） |
 | `message` | string | 结果说明 |
 | `max_total_tasks` | integer | 生效的任务总数上限 |
 | `lineage_root_number` | integer | 生效的初始方向数 |

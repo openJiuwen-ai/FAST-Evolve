@@ -1,0 +1,13 @@
+# Merged into the host's <data root>/config/.env by "evotrias setup":
+# only the KEY=VALUE lines below are set; every other line of the user's file is kept.
+# The host reads this file only at start-up, so restart it after setup.
+#
+# One synchronous executor dispatch (task_tool) runs a whole evolution task; its
+# deadline defaults to 720s.
+OPENJIUWEN_SUBAGENT_TASK_TIMEOUT_S=3600
+# Deadline of any tool that declares none, e.g. the progressive tool_call wrapper the
+# orchestrator calls MCP tools through; defaults to 300s.
+DEFAULT_TOOL_CALL_TIMEOUT=3600
+# Ceiling of one shell command, whatever timeout the model passes to bash; defaults to
+# 600s, too short for some evaluators.
+JW_EXECUTE_CMD_MAX_TIMEOUT=3600
