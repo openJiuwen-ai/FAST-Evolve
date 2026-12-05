@@ -29,8 +29,16 @@ def dirs(tmp_path, monkeypatch):
     state_root.mkdir()
     project.mkdir()
     monkeypatch.chdir(state_root)
-    monkeypatch.setenv("EVOTRIAS_UI_ENABLED", "0")
     monkeypatch.setenv("EVOTRIAS_NOTES_ENABLED", "0")
+    monkeypatch.setattr(
+        public_tools,
+        "start_dashboard",
+        lambda run_id=None, **kwargs: type(
+            "FakeDashboard",
+            (),
+            {"url": "http://127.0.0.1:4000", "port": 4000, "run_url": staticmethod(lambda rid=None: f"http://127.0.0.1:4000/?run={rid}" if rid else "http://127.0.0.1:4000")},
+        )(),
+    )
     return state_root, project
 
 

@@ -3,13 +3,12 @@
   "use strict";
 
   const POLL_INTERVAL = 2000;
-  const initialRunId = new URLSearchParams(window.location.search).get("run");
+  const initialRunId = (new URLSearchParams(window.location.search).get("run") || "").trim() || null;
   const state = {
     snapshot: null,
     loading: false,
     connected: false,
     selectedRunId: initialRunId,
-    launchRunId: null,
     runHistory: [],
     runHistoryLoading: false,
     runMenuOpen: false,
@@ -91,13 +90,24 @@
 
   async function refresh() {
     if (state.loading) return;
+    if (!state.selectedRunId) {
+      await refreshRunHistory();
+      if (!state.selectedRunId) {
+        renderEmptyWorkspace();
+        return;
+      }
+    }
     state.loading = true;
     elements.refresh.classList.add("loading");
     try {
-      const query = state.selectedRunId
-        ? `?run_id=${encodeURIComponent(state.selectedRunId)}`
-        : "";
+      const query = `?run_id=${encodeURIComponent(state.selectedRunId)}`;
       const response = await fetch(`/api/snapshot${query}`, { cache: "no-store" });
+      if (response.status === 404) {
+        state.snapshot = null;
+        setConnected(true);
+        renderRunNotFound(state.selectedRunId);
+        return;
+      }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const snapshot = await response.json();
       state.snapshot = snapshot;
@@ -115,24 +125,92 @@
   }
 
   async function refreshRunHistory() {
-    if (state.runHistoryLoading) return;
+    if (state.runHistoryLoading) return false;
     state.runHistoryLoading = true;
     try {
       const response = await fetch("/api/runs", { cache: "no-store" });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
       state.runHistory = Array.isArray(data.runs) ? data.runs : [];
-      state.launchRunId = data.current || state.launchRunId;
-      if (!state.selectedRunId) state.selectedRunId = data.current || null;
+      if (!state.selectedRunId && state.runHistory.length) {
+        state.selectedRunId = state.runHistory[0].id;
+      }
+      setConnected(true);
       renderRunHistory();
+      return true;
     } catch (error) {
+      if (!state.selectedRunId) {
+        setConnected(false);
+        elements.chartUpdated.textContent = "Connection interrupted — retrying";
+      }
       if (!state.runHistory.length) {
         elements.runHistoryList.innerHTML = '<div class="run-history-empty">Unable to load persisted runs.</div>';
       }
       console.warn("Run history refresh failed", error);
+      return false;
     } finally {
       state.runHistoryLoading = false;
     }
+  }
+
+  function renderEmptyWorkspace() {
+    document.title = "EvoTrias · Evolution Dashboard";
+    elements.runId.textContent = "No runs yet";
+    elements.runSelectorMeta.textContent = "0 runs in workspace";
+    elements.statusTitle.textContent = "No runs in this directory";
+    elements.taskDescription.textContent = "No persisted evolution runs found in the current directory yet. Start an evolution run or open a directory containing .evotrias/db/runs/.";
+    elements.stateBadge.className = "state-badge";
+    elements.stateBadge.querySelector("span").textContent = "Idle";
+    elements.statBest.textContent = "—";
+    elements.statBest.title = "";
+    elements.statBestTask.textContent = "No runs recorded";
+    elements.statProgress.innerHTML = "0 <em>/ —</em>";
+    elements.progressFill.style.width = "0%";
+    elements.statAgents.textContent = "0";
+    elements.statSuccess.textContent = "0 successful · 0 failed";
+    elements.statPlateau.textContent = "—";
+    elements.statDiversity.textContent = "Diversity —";
+    elements.chartUpdated.textContent = "Waiting for runs";
+    elements.footerTime.textContent = "No runs in current directory";
+    renderChart([]);
+    renderLineage({});
+    renderBest(null);
+    renderAgents([]);
+    renderActivity([]);
+    renderFeatureStatus(elements.guidanceStatus, null);
+    renderFeatureStatus(elements.notesStatus, null);
+    renderGuidance([], null);
+    renderNotes([], null);
+  }
+
+  function renderRunNotFound(runId) {
+    document.title = `${runId || "Missing run"} · EvoTrias Evolution Dashboard`;
+    elements.runId.textContent = runId || "Unknown run";
+    elements.runSelectorMeta.textContent = "Run not found";
+    elements.statusTitle.textContent = "Run not found";
+    elements.taskDescription.textContent = `No persisted run "${runId}" was found in this directory. Select another run from Run history above.`;
+    elements.stateBadge.className = "state-badge";
+    elements.stateBadge.querySelector("span").textContent = "Not found";
+    elements.statBest.textContent = "—";
+    elements.statBest.title = "";
+    elements.statBestTask.textContent = "Unavailable";
+    elements.statProgress.innerHTML = "0 <em>/ —</em>";
+    elements.progressFill.style.width = "0%";
+    elements.statAgents.textContent = "0";
+    elements.statSuccess.textContent = "0 successful · 0 failed";
+    elements.statPlateau.textContent = "—";
+    elements.statDiversity.textContent = "Diversity —";
+    elements.chartUpdated.textContent = "Run not found";
+    elements.footerTime.textContent = "Run not found in current directory";
+    renderChart([]);
+    renderLineage({});
+    renderBest(null);
+    renderAgents([]);
+    renderActivity([]);
+    renderFeatureStatus(elements.guidanceStatus, null);
+    renderFeatureStatus(elements.notesStatus, null);
+    renderGuidance([], null);
+    renderNotes([], null);
   }
 
   function setConnected(connected) {
@@ -1349,21 +1427,34 @@
     if (event.key === "Escape" && state.runMenuOpen) toggleRunMenu(false);
   });
   window.addEventListener("popstate", () => {
-    const requested = new URLSearchParams(window.location.search).get("run");
-    const nextRunId = requested || state.launchRunId;
+    const requested = (new URLSearchParams(window.location.search).get("run") || "").trim() || null;
+    const nextRunId = requested || state.runHistory[0]?.id || null;
     if (nextRunId && nextRunId !== state.selectedRunId) {
       switchRun(nextRunId, { pushHistory: false });
+    } else if (!nextRunId) {
+      state.selectedRunId = null;
+      state.snapshot = null;
+      renderRunHistory();
+      renderEmptyWorkspace();
     }
   });
-  elements.refresh.addEventListener("click", () => {
-    refresh();
-    refreshRunHistory();
+  elements.refresh.addEventListener("click", async () => {
+    await refreshRunHistory();
+    await refresh();
   });
   elements.guidanceList.addEventListener("toggle", (event) => trackDetailsToggle(event, state.openGuidance), true);
   elements.notesList.addEventListener("toggle", (event) => trackDetailsToggle(event, state.openNotes), true);
 
-  updateChartScaleControls();
-  refreshRunHistory();
-  refresh();
-  state.pollTimer = window.setInterval(refresh, POLL_INTERVAL);
+  async function bootstrap() {
+    updateChartScaleControls();
+    await refreshRunHistory();
+    if (state.selectedRunId) {
+      await refresh();
+    } else {
+      renderEmptyWorkspace();
+    }
+    state.pollTimer = window.setInterval(refresh, POLL_INTERVAL);
+  }
+
+  bootstrap();
 })();
