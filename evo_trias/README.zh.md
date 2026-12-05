@@ -112,6 +112,12 @@ evotrias
 
 确认运行参数后，EvoTrias 在 `runs/` 下创建运行目录并输出仪表盘地址，随后从多个初始方向并行探索，再围绕当前最优解持续进化，直至任务预算耗尽。运行总结位于 `runs/<run_id>/run_summary.md`。
 
+无论在进化开始前、运行中还是会话退出后，都可以随时在工作区目录独立启动仪表盘查看当前或历史运行记录：
+
+```bash
+evotrias dashboard [--host HOST] [--port PORT]
+```
+
 ![EvoTrias 仪表盘展示 Signal Processing 任务的运行情况](../assets/evotrias-dashboard.png)
 
 *仪表盘示例：Signal Processing 任务的一次运行。*

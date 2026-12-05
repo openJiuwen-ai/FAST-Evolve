@@ -71,16 +71,59 @@ def test_help_is_evotrias_own(launched, capsys):
         cli.main(["--help"])
 
     assert exit_info.value.code == 0
-    assert "setup" in capsys.readouterr().out
+    help_text = capsys.readouterr().out
+    assert "setup" in help_text
+    assert "dashboard" in help_text
     assert launched == []
 
 
-@pytest.mark.parametrize("args", [["foo"], ["setup", "claud"]], ids=["command", "harness"])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["foo"],
+        ["setup", "claud"],
+        ["dashboard", "--port", "0"],
+        ["dashboard", "--port", "-1"],
+        ["dashboard", "--port", "65536"],
+        ["dashboard", "--port", "not-a-port"],
+    ],
+    ids=["command", "harness", "port-zero", "port-negative", "port-too-high", "port-non-int"],
+)
 def test_bad_command_line_exits_2(launched, args):
     with pytest.raises(SystemExit) as exit_info:
         cli.main(args)
 
     assert exit_info.value.code == 2
+    assert launched == []
+
+
+def test_dashboard_command_dispatches_to_server_with_default_args(monkeypatch, launched):
+    from evotrias.dashboard import server as dashboard_server
+
+    calls = []
+    monkeypatch.setattr(
+        dashboard_server,
+        "run_dashboard_cli",
+        lambda *, host=None, port=None: calls.append((host, port)) or 0,
+    )
+
+    assert cli.main(["dashboard"]) == 0
+    assert calls == [(None, None)]
+    assert launched == []
+
+
+def test_dashboard_command_forwards_explicit_host_and_port(monkeypatch, launched):
+    from evotrias.dashboard import server as dashboard_server
+
+    calls = []
+    monkeypatch.setattr(
+        dashboard_server,
+        "run_dashboard_cli",
+        lambda *, host=None, port=None: calls.append((host, port)) or 0,
+    )
+
+    assert cli.main(["dashboard", "--host", "0.0.0.0", "--port", "4321"]) == 0
+    assert calls == [("0.0.0.0", 4321)]
     assert launched == []
 
 

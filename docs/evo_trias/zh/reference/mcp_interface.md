@@ -76,7 +76,7 @@ evotrias-meta-guidance-generator
 | `lineage_root_number` | integer | 生效的初始方向数 |
 | `max_concurrent_tasks` | integer | 生效的最大并行任务数 |
 | `meta_evolve` | object | Meta-guidance 配置：`enabled`、`guidance_num_to_generate`、`guidance_max_uses` |
-| `dashboard` | object | 仪表盘状态：`enabled`、`started`；启动成功时含 `url`、`port`，失败时含 `error`，被禁用时含 `reason` |
+| `dashboard` | object | 仪表盘状态：`enabled`、`started`；启动或复用同工作区实例成功时含 `url`（附带 `?run=<run_id>`）与 `port`，失败时含 `error` |
 
 ## check_convergence
 
@@ -365,11 +365,10 @@ evotrias-meta-guidance-generator
 | --- | --- | --- |
 | `EVOTRIAS_META_EVOLVE_ENABLED` | 开启 | 设为 `0` 关闭 Meta-guidance，停滞检测与常规选择不受影响 |
 | `EVOTRIAS_NOTES_ENABLED` | 开启 | 设为 `0` 关闭 Notes |
-| `EVOTRIAS_UI_ENABLED` | 开启 | 设为 `0` 关闭仪表盘自动启动 |
 | `EVOTRIAS_UI_HOST` | `127.0.0.1` | 仪表盘服务的绑定地址；默认仅允许本机访问 |
-| `EVOTRIAS_UI_PUBLIC_HOST` | 同 `EVOTRIAS_UI_HOST` | 仪表盘 URL（即 `configure_run` 返回的 `dashboard.url`）中使用的主机名，不影响绑定地址 |
+| `EVOTRIAS_UI_PUBLIC_HOST` | 同 `EVOTRIAS_UI_HOST`（绑定 `0.0.0.0` 时为 `127.0.0.1`） | 仪表盘 URL（`evotrias dashboard` 输出及 `configure_run` 返回的 `dashboard.url`）中使用的主机名，不影响绑定地址 |
 
-远程访问仪表盘时，需同时设置 `EVOTRIAS_UI_HOST=0.0.0.0` 与 `EVOTRIAS_UI_PUBLIC_HOST=<主机名或 IP>`，否则输出的 URL 中主机名为 `0.0.0.0`，无法直接访问。仅本机访问时无需设置。
+远程访问仪表盘时，设置 `EVOTRIAS_UI_HOST=0.0.0.0`（或 `--host 0.0.0.0`）与 `EVOTRIAS_UI_PUBLIC_HOST=<主机名或 IP>`；若仅绑定 `0.0.0.0` 而未配置公开主机，默认输出 `127.0.0.1` 的本机 URL 并注明已监听所有 IPv4 接口。仅本机访问时无需设置。
 
 ## 错误约定
 

@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
-"""``evotrias`` command: ``evotrias setup <harness>`` and the launcher ``evotrias [harness options...]``."""
+"""``evotrias`` command: ``evotrias setup``, ``evotrias dashboard``, and the launcher ``evotrias [harness options...]``."""
 
 from __future__ import annotations
 
@@ -20,6 +20,16 @@ from evotrias.setup.workspace import ACTIVE_HARNESS, read_active_harness
 _OWN_OPTIONS = ("-h", "--help", "--version")
 
 
+def _valid_port(value: str) -> int:
+    try:
+        port = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid port {value!r}: must be an integer between 1 and 65535") from exc
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError(f"invalid port {port}: must be between 1 and 65535")
+    return port
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     # argparse cannot tell which harness options take a value (`--model opus` would make `opus`
@@ -27,6 +37,10 @@ def main(argv: list[str] | None = None) -> int:
     if not args or (args[0].startswith("-") and args[0] not in _OWN_OPTIONS):
         return _launch(args)
     ns = _parser().parse_args(args)
+    if ns.command == "dashboard":
+        from evotrias.dashboard.server import run_dashboard_cli
+
+        return run_dashboard_cli(host=ns.host, port=ns.port)
     # setup modules load lazily: the launcher must not pay for jinja2 or textual
     if ns.harness is None:
         from evotrias.setup.setup_tui import setup_tui
@@ -40,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="evotrias",
-        description="Set up an EvoTrias workspace, or launch its harness: evotrias [harness options...]",
+        description="Set up an EvoTrias workspace, view its dashboard, or launch its harness: evotrias [harness options...]",
         allow_abbrev=False,
     )
     parser.add_argument("--version", action="version", version=f"evotrias {version('evotrias')}")
@@ -49,6 +63,21 @@ def _parser() -> argparse.ArgumentParser:
         "setup", help="set the current directory up as a workspace (interactive without a harness)"
     )
     setup.add_argument("harness", nargs="?", choices=[harness.name for harness in HARNESSES])
+    dashboard = commands.add_parser(
+        "dashboard",
+        help="start the read-only evolution dashboard for the current workspace",
+    )
+    dashboard.add_argument(
+        "--host",
+        default=None,
+        help="bind address (default: $EVOTRIAS_UI_HOST or 127.0.0.1)",
+    )
+    dashboard.add_argument(
+        "--port",
+        type=_valid_port,
+        default=None,
+        help="port to bind (default: scan 4000-4099)",
+    )
     return parser
 
 

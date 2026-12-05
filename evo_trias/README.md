@@ -112,6 +112,12 @@ In the launched session, submit the evolution request through the `evolve` skill
 
 Once the run parameters are confirmed, EvoTrias creates a run directory under `runs/` and prints the dashboard URL. It then explores several initial directions in parallel and keeps evolving from the current best solution until the task budget is exhausted. The run summary is written to `runs/<run_id>/run_summary.md`.
 
+To inspect live or historical runs in the current workspace at any time — including after the coding agent session exits — launch the standalone dashboard in the workspace directory:
+
+```bash
+evotrias dashboard [--host HOST] [--port PORT]
+```
+
 ![EvoTrias dashboard showing a Signal Processing run](../assets/evotrias-dashboard.png)
 
 *Dashboard example from a Signal Processing run.*

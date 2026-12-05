@@ -217,7 +217,7 @@ def _meta_evolve_config_ref(config: Any) -> dict[str, Any]:
 
 
 def _dashboard_ref(run_id: str) -> dict[str, Any]:
-    """Start the optional UI without making observability run-critical."""
+    """Start or reuse the workspace dashboard without making observability run-critical."""
     try:
         server = start_dashboard(run_id)
     except (OSError, RuntimeError) as exc:
@@ -226,15 +226,10 @@ def _dashboard_ref(run_id: str) -> dict[str, Any]:
             "started": False,
             "error": str(exc),
         }
-    if server is None:
-        return {
-            "enabled": False,
-            "started": False,
-            "reason": "EVOTRIAS_UI_ENABLED disables automatic startup.",
-        }
+    url = server.run_url(run_id) if hasattr(server, "run_url") else server.url
     return {
         "enabled": True,
         "started": True,
-        "url": server.url,
+        "url": url,
         "port": server.port,
     }
