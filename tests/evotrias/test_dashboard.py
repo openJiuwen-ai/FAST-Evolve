@@ -1,9 +1,11 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
 import json
 import socket
+import threading
 import urllib.error
 import urllib.request
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import quote
 
@@ -11,7 +13,13 @@ import pytest
 
 import evotrias.dashboard.server as dashboard_module
 import evotrias.mcp.public_tools as public_tools_module
-from evotrias.dashboard.server import DashboardServer, build_snapshot, list_runs
+from evotrias.dashboard.server import (
+    DASHBOARD_SERVICE,
+    DashboardServer,
+    build_snapshot,
+    list_runs,
+    workspace_fingerprint,
+)
 from evotrias.db.attempts import AttemptRecord, Attempts
 from evotrias.db.config import Config
 from evotrias.db.meta_guidance_state import Assignment, Guidance, MetaGuidanceState
@@ -28,7 +36,11 @@ RUN_ID = "signal_processing_20260715010101"
 def cwd(monkeypatch, tmp_path):
     # db paths are cwd-relative; every test gets a fresh workspace.
     monkeypatch.chdir(tmp_path)
-    return tmp_path
+    yield tmp_path
+    with dashboard_module._servers_lock:
+        for server in list(dashboard_module._servers.values()):
+            server.stop()
+        dashboard_module._servers.clear()
 
 
 def _attempt(
@@ -81,6 +93,7 @@ def _seed_run():
         )
     )
     with RunState(RUN_ID) as state:
+        state.created_at = "2026-07-15T01:01:00+00:00"
         state.search_state = SearchState.WATCHING
         state.task_description = "Improve the benchmark candidate."
         state.diagnostics = {"plateau_count": 3, "patience": 4, "current_diversity": 0.82}
@@ -123,6 +136,7 @@ def _seed_history_run() -> str:
         _attempt(run_id, "task_001", fitness=0.2, generation=0, parent_id=None, created_at="2026-07-14T01:02:00+00:00")
     )
     with RunState(run_id) as state:
+        state.created_at = "2026-07-14T01:01:00+00:00"
         state.search_state = SearchState.STOPPED
         state.task_description = "An older persisted run."
     return run_id
@@ -237,10 +251,11 @@ def test_list_runs_returns_flat_history_for_named_and_legacy_ids(tmp_path, monke
         lambda: datetime(2026, 7, 15, 1, 4, tzinfo=UTC),
     )
 
-    history = list_runs(RUN_ID)
+    history = list_runs()
 
-    assert history["current"] == RUN_ID
+    assert "current" not in history
     assert [item["id"] for item in history["runs"]] == [RUN_ID, history_run_id]
+    assert all("is_launch_run" not in item for item in history["runs"])
     assert history["runs"][0]["label"] == "signal_processing"
     assert history["runs"][0]["timestamp"] == "20260715010101"
     assert history["runs"][0]["status"] == "running"
@@ -250,77 +265,289 @@ def test_list_runs_returns_flat_history_for_named_and_legacy_ids(tmp_path, monke
     assert history["runs"][1]["status"] == "stopped"
 
 
-def test_dashboard_uses_next_port_and_serves_snapshot(tmp_path):
+def test_list_runs_orders_by_started_at_with_updated_at_fallback_and_invalid_last(tmp_path):
+    runs_root = tmp_path / ".evotrias" / "db" / "runs"
+    fixtures = [
+        ("legacy_newest_stopped", {"created_at": "2026-07-20T10:00:00+00:00", "updated_at": "2026-07-20T10:05:00+00:00"}),
+        ("missing_started_valid_updated", {"created_at": "", "updated_at": "2026-07-19T12:00:00+00:00"}),
+        ("invalid_started_valid_updated", {"created_at": "not-a-timestamp", "updated_at": "2026-07-18T12:00:00+00:00"}),
+        ("older_started", {"created_at": "2026-07-17T08:00:00+00:00", "updated_at": "2026-07-25T08:00:00+00:00"}),
+        ("both_invalid", {"created_at": "bad-start", "updated_at": "bad-update"}),
+        ("both_missing", {"created_at": "", "updated_at": ""}),
+    ]
+    for run_id, payload in fixtures:
+        run_dir = runs_root / run_id
+        run_dir.mkdir(parents=True)
+        (run_dir / "run_state.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    history = list_runs()
+    ordered_ids = [item["id"] for item in history["runs"]]
+
+    assert ordered_ids[:4] == [
+        "legacy_newest_stopped",
+        "missing_started_valid_updated",
+        "invalid_started_valid_updated",
+        "older_started",
+    ]
+    assert set(ordered_ids[4:]) == {"both_invalid", "both_missing"}
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def test_dashboard_uses_next_port_and_serves_snapshot(tmp_path, monkeypatch):
     _seed_run()
     history_run_id = _seed_history_run()
+    # Symlink run directory must be rejected by /api/snapshot.
+    symlink_run = tmp_path / ".evotrias" / "db" / "runs" / "symlink_run"
+    symlink_run.symlink_to(tmp_path / ".evotrias" / "db" / "runs" / RUN_ID)
+
     blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     blocker.bind(("127.0.0.1", 0))
     blocker.listen(1)
-    preferred = blocker.getsockname()[1]
-    if preferred >= 65535:
+    base_port = blocker.getsockname()[1]
+    if base_port >= 65530:
         blocker.close()
         return
 
-    server = DashboardServer(run_id=RUN_ID, preferred_port=preferred).start()
-    try:
-        assert server.port > preferred
-        with urllib.request.urlopen(f"{server.url}/api/health", timeout=3) as response:
-            health = json.loads(response.read())
-        assert health == {"status": "ok", "run_id": RUN_ID}
+    monkeypatch.setattr(dashboard_module, "DEFAULT_DASHBOARD_PORT", base_port)
+    monkeypatch.setattr(dashboard_module, "DASHBOARD_PORT_SEARCH_LIMIT", 5)
 
-        with urllib.request.urlopen(f"{server.url}/api/snapshot", timeout=3) as response:
-            snapshot = json.loads(response.read())
-        assert snapshot["best"]["fitness"] == 0.7
-        assert snapshot["best"]["metrics"]["bad"] is None
+    server = DashboardServer().start()
+    try:
+        assert server.port > base_port
+        with urllib.request.urlopen(f"{server.url}/api/health", timeout=3) as response:
+            raw_health = response.read().decode("utf-8")
+            health = json.loads(raw_health)
+        assert health == {
+            "status": "ok",
+            "service": DASHBOARD_SERVICE,
+            "workspace_fingerprint": workspace_fingerprint(tmp_path),
+        }
+        assert str(tmp_path) not in raw_health
+
+        # Missing, empty, path-traversal, symlink, and unknown run_id all return 404.
+        for bad_query in ("", "?run_id=", "?run_id=../escape", "?run_id=symlink_run", "?run_id=missing_run"):
+            with pytest.raises(urllib.error.HTTPError) as missing:
+                urllib.request.urlopen(f"{server.url}/api/snapshot{bad_query}", timeout=3)
+            assert missing.value.code == 404
 
         with urllib.request.urlopen(f"{server.url}/api/runs", timeout=3) as response:
             history = json.loads(response.read())
+        assert "current" not in history
         assert [item["id"] for item in history["runs"]] == [RUN_ID, history_run_id]
+
+        current_url = f"{server.url}/api/snapshot?run_id={quote(RUN_ID)}"
+        with urllib.request.urlopen(current_url, timeout=3) as response:
+            snapshot = json.loads(response.read())
+        assert snapshot["best"]["fitness"] == 0.7
+        assert snapshot["best"]["metrics"]["bad"] is None
 
         history_url = f"{server.url}/api/snapshot?run_id={quote(history_run_id)}"
         with urllib.request.urlopen(history_url, timeout=3) as response:
             historical_snapshot = json.loads(response.read())
         assert historical_snapshot["run"]["id"] == history_run_id
         assert historical_snapshot["best"]["fitness"] == 0.2
-
-        with pytest.raises(urllib.error.HTTPError) as missing:
-            urllib.request.urlopen(f"{server.url}/api/snapshot?run_id=missing_run", timeout=3)
-        assert missing.value.code == 404
     finally:
         server.stop()
         blocker.close()
+
+
+def test_dashboard_empty_workspace_serves_empty_runs(tmp_path):
+    server = DashboardServer(port=0).start()
+    try:
+        with urllib.request.urlopen(f"{server.url}/api/runs", timeout=3) as response:
+            assert json.loads(response.read()) == {"runs": []}
+        with pytest.raises(urllib.error.HTTPError) as missing:
+            urllib.request.urlopen(f"{server.url}/api/snapshot", timeout=3)
+        assert missing.value.code == 404
+    finally:
+        server.stop()
+
+
+def test_dashboard_explicit_port_fails_fast_without_probing(tmp_path, monkeypatch, capsys):
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    busy_port = blocker.getsockname()[1]
+
+    probed = []
+    monkeypatch.setattr(dashboard_module, "_probe_existing_dashboard", lambda **kw: probed.append(kw))
+    try:
+        assert dashboard_module.run_dashboard_cli(host="127.0.0.1", port=busy_port) == 1
+        assert "Failed to bind dashboard" in capsys.readouterr().err
+        assert probed == []
+    finally:
+        blocker.close()
+
+
+def test_dashboard_default_scan_reuses_same_workspace_for_cli_and_mcp(tmp_path, monkeypatch, capsys):
+    existing = DashboardServer(host="127.0.0.1", port=0).start()
+    try:
+        monkeypatch.setattr(dashboard_module, "DEFAULT_DASHBOARD_PORT", existing.port)
+        monkeypatch.setattr(dashboard_module, "DASHBOARD_PORT_SEARCH_LIMIT", 4)
+
+        # CLI detects the running dashboard for the same workspace, prints its URL, and exits 0.
+        assert dashboard_module.run_dashboard_cli() == 0
+        output = capsys.readouterr().out
+        assert existing.url in output
+        assert "already running" in output
+
+        # MCP start_dashboard also reuses it without creating a second server thread.
+        handle = dashboard_module.start_dashboard(RUN_ID)
+        assert handle.reused is True
+        assert handle.port == existing.port
+        assert handle.run_url(RUN_ID) == f"{existing.url}/?run={quote(RUN_ID)}"
+        assert dashboard_module._servers == {}
+    finally:
+        existing.stop()
+
+
+def test_dashboard_default_scan_skips_other_workspace_and_foreign_http(tmp_path, monkeypatch):
+    other_workspace = tmp_path / "other_ws"
+    other_workspace.mkdir()
+
+    class ForeignHandler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"not json")
+
+        def log_message(self, format, *args):
+            return
+
+    # Find three adjacent free ports for deterministic ordering.
+    base = None
+    for candidate in range(25000, 26000, 5):
+        sockets = []
+        try:
+            for offset in range(3):
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.bind(("127.0.0.1", candidate + offset))
+                sockets.append(s)
+            base = candidate
+            break
+        except OSError:
+            pass
+        finally:
+            for s in sockets:
+                s.close()
+    assert base is not None
+
+    other_dashboard = DashboardServer(host="127.0.0.1", port=base, workspace=other_workspace).start()
+    foreign_httpd = HTTPServer(("127.0.0.1", base + 1), ForeignHandler)
+    foreign_thread = threading.Thread(target=foreign_httpd.serve_forever, daemon=True)
+    foreign_thread.start()
+    try:
+        monkeypatch.setattr(dashboard_module, "DEFAULT_DASHBOARD_PORT", base)
+        monkeypatch.setattr(dashboard_module, "DASHBOARD_PORT_SEARCH_LIMIT", 5)
+
+        handle = dashboard_module._acquire_dashboard()
+        assert isinstance(handle, DashboardServer)
+        try:
+            assert handle.port == base + 2
+        finally:
+            handle.close()
+    finally:
+        other_dashboard.stop()
+        foreign_httpd.shutdown()
+        foreign_httpd.server_close()
+
+
+def test_dashboard_probe_bypasses_system_proxy(tmp_path, monkeypatch):
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    server = DashboardServer(host="127.0.0.1", port=0).start()
+    try:
+        endpoint = dashboard_module._probe_existing_dashboard(
+            bind_host="127.0.0.1",
+            port=server.port,
+            expected_fingerprint=workspace_fingerprint(tmp_path),
+            public_host="127.0.0.1",
+        )
+        assert endpoint is not None
+        assert endpoint.port == server.port
+        assert endpoint.reused is True
+    finally:
+        server.stop()
+
+
+def test_dashboard_wildcard_bind_uses_loopback_url_and_notes_all_ipv4(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("EVOTRIAS_UI_PUBLIC_HOST", raising=False)
+    monkeypatch.setattr(dashboard_module, "DEFAULT_DASHBOARD_PORT", _free_port())
+    monkeypatch.setattr(dashboard_module, "DASHBOARD_PORT_SEARCH_LIMIT", 5)
+
+    def stop_immediately(self):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(DashboardServer, "serve_forever", stop_immediately)
+
+    assert dashboard_module.run_dashboard_cli(host="0.0.0.0") == 0
+    output = capsys.readouterr().out
+    assert "http://127.0.0.1:" in output
+    assert "all IPv4 interfaces" in output
 
 
 def test_dashboard_uses_remote_bind_and_public_hosts_from_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("EVOTRIAS_UI_HOST", "0.0.0.0")
     monkeypatch.setenv("EVOTRIAS_UI_PUBLIC_HOST", "gpu.example.test")
 
-    server = dashboard_module.start_dashboard(RUN_ID, preferred_port=0)
-    assert server is not None
+    server = dashboard_module.start_dashboard(RUN_ID, port=0)
     try:
         assert server.host == "0.0.0.0"
         assert server.public_host == "gpu.example.test"
         assert server.url == f"http://gpu.example.test:{server.port}"
+        assert server.run_url(RUN_ID) == f"http://gpu.example.test:{server.port}/?run={quote(RUN_ID)}"
         with urllib.request.urlopen(f"http://127.0.0.1:{server.port}/api/health", timeout=3) as response:
-            assert json.loads(response.read()) == {"status": "ok", "run_id": RUN_ID}
+            assert json.loads(response.read()) == {
+                "status": "ok",
+                "service": DASHBOARD_SERVICE,
+                "workspace_fingerprint": workspace_fingerprint(tmp_path),
+            }
     finally:
         server.stop()
-        dashboard_module._servers.pop(RUN_ID, None)
 
 
 def test_dashboard_keeps_loopback_default_when_remote_hosts_are_unset(tmp_path, monkeypatch):
     monkeypatch.delenv("EVOTRIAS_UI_HOST", raising=False)
     monkeypatch.delenv("EVOTRIAS_UI_PUBLIC_HOST", raising=False)
 
-    server = dashboard_module.start_dashboard(RUN_ID, preferred_port=0)
-    assert server is not None
+    server = dashboard_module.start_dashboard(RUN_ID, port=0)
     try:
         assert server.host == dashboard_module.DEFAULT_DASHBOARD_HOST
         assert server.public_host == dashboard_module.DEFAULT_DASHBOARD_HOST
         assert server.url == f"http://127.0.0.1:{server.port}"
     finally:
         server.stop()
-        dashboard_module._servers.pop(RUN_ID, None)
+
+
+def test_configure_run_reuses_workspace_dashboard_with_run_query(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard_module, "DEFAULT_DASHBOARD_PORT", _free_port())
+    monkeypatch.setattr(dashboard_module, "DASHBOARD_PORT_SEARCH_LIMIT", 5)
+    monkeypatch.setenv("EVOTRIAS_NOTES_ENABLED", "0")
+
+    first = public_tools_module.evolve_configure_run("run_alpha_20260715010101", max_total_tasks=4)
+    second = public_tools_module.evolve_configure_run("run_beta_20260715010202", max_total_tasks=4)
+
+    assert first["dashboard"]["started"] is True
+    assert second["dashboard"]["started"] is True
+    assert first["dashboard"]["port"] == second["dashboard"]["port"]
+    assert first["dashboard"]["url"].endswith("/?run=run_alpha_20260715010101")
+    assert second["dashboard"]["url"].endswith("/?run=run_beta_20260715010202")
+
+
+def test_dashboard_frontend_handles_runs_first_empty_and_not_found():
+    static_root = Path(dashboard_module.__file__).with_name("static")
+    javascript = (static_root / "app.js").read_text(encoding="utf-8")
+
+    assert "data.current" not in javascript
+    assert "function renderEmptyWorkspace" in javascript
+    assert "function renderRunNotFound" in javascript
+    assert "state.runHistory[0].id" in javascript
+    assert "response.status === 404" in javascript
 
 
 def test_dashboard_includes_robust_chart_scale_controls():

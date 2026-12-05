@@ -27,8 +27,16 @@ RUN_ID = "run_shape_test"
 @pytest.fixture
 def run_env(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("EVOTRIAS_UI_ENABLED", "0")
     monkeypatch.setenv("EVOTRIAS_NOTES_ENABLED", "0")
+    monkeypatch.setattr(
+        public_tools_module,
+        "start_dashboard",
+        lambda run_id=None, **kwargs: type(
+            "FakeDashboard",
+            (),
+            {"url": "http://127.0.0.1:4000", "port": 4000, "run_url": staticmethod(lambda rid=None: f"http://127.0.0.1:4000/?run={rid}" if rid else "http://127.0.0.1:4000")},
+        )(),
+    )
     yield
 
 

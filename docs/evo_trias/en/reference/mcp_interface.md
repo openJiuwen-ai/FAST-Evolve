@@ -76,7 +76,7 @@ Registers the parameters of a run. Must be called before any other tool for the 
 | `lineage_root_number` | integer | Effective number of initial directions |
 | `max_concurrent_tasks` | integer | Effective maximum number of parallel tasks |
 | `meta_evolve` | object | Meta-guidance configuration: `enabled`, `guidance_num_to_generate`, `guidance_max_uses` |
-| `dashboard` | object | Dashboard status: `enabled`, `started`; includes `url` and `port` on success, `error` on failure, `reason` when disabled |
+| `dashboard` | object | Dashboard status: `enabled`, `started`; includes `url` (with `?run=<run_id>`) and `port` on success (reusing an existing workspace dashboard if one is already running), or `error` on failure |
 
 ## check_convergence
 
@@ -365,11 +365,10 @@ The following environment variables must be set before the MCP server starts. Th
 | --- | --- | --- |
 | `EVOTRIAS_META_EVOLVE_ENABLED` | Enabled | Set to `0` to disable Meta-guidance; plateau detection and regular selection are unaffected |
 | `EVOTRIAS_NOTES_ENABLED` | Enabled | Set to `0` to disable Notes |
-| `EVOTRIAS_UI_ENABLED` | Enabled | Set to `0` to disable automatic dashboard startup |
 | `EVOTRIAS_UI_HOST` | `127.0.0.1` | Bind address of the dashboard server; by default only local access is allowed |
-| `EVOTRIAS_UI_PUBLIC_HOST` | Same as `EVOTRIAS_UI_HOST` | Host name used in the dashboard URL (the `dashboard.url` returned by `configure_run`); does not affect the bind address |
+| `EVOTRIAS_UI_PUBLIC_HOST` | Same as `EVOTRIAS_UI_HOST` (`127.0.0.1` when bound to `0.0.0.0`) | Host name used in the dashboard URL (both `evotrias dashboard` and `dashboard.url` returned by `configure_run`); does not affect the bind address |
 
-For remote access to the dashboard, set both `EVOTRIAS_UI_HOST=0.0.0.0` and `EVOTRIAS_UI_PUBLIC_HOST=<host name or IP>`; otherwise the printed URL uses `0.0.0.0` as its host and cannot be opened directly. Neither is needed for local access.
+For remote access to the dashboard, set `EVOTRIAS_UI_HOST=0.0.0.0` (or `--host 0.0.0.0`) and `EVOTRIAS_UI_PUBLIC_HOST=<host name or IP>`. When bound to `0.0.0.0` without `EVOTRIAS_UI_PUBLIC_HOST`, the printed URL uses `127.0.0.1` and notes that all IPv4 interfaces are being listened on. Neither variable is needed for local access.
 
 ## Error Conventions
 
