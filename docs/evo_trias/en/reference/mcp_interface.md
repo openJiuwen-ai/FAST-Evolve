@@ -76,7 +76,7 @@ Registers the parameters of a run. Must be called before any other tool for the 
 | `lineage_root_number` | integer | Effective number of initial directions |
 | `max_concurrent_tasks` | integer | Effective maximum number of parallel tasks |
 | `meta_evolve` | object | Meta-guidance configuration: `enabled`, `guidance_num_to_generate`, `guidance_max_uses` |
-| `dashboard` | object | Dashboard status: `enabled`, `started`; includes `url` and `port` on success, `error` on failure, `reason` when disabled |
+| `dashboard` | object | Dashboard status: `enabled`, `started`; includes `url` (with `?run=<run_id>`) and `port` on startup or same-workspace reuse, `error` on failure |
 
 ## check_convergence
 
@@ -365,11 +365,10 @@ The following environment variables must be set before the MCP server starts. Th
 | --- | --- | --- |
 | `EVOTRIAS_META_EVOLVE_ENABLED` | Enabled | Set to `0` to disable Meta-guidance; plateau detection and regular selection are unaffected |
 | `EVOTRIAS_NOTES_ENABLED` | Enabled | Set to `0` to disable Notes |
-| `EVOTRIAS_UI_ENABLED` | Enabled | Set to `0` to disable automatic dashboard startup |
 | `EVOTRIAS_UI_HOST` | `127.0.0.1` | Bind address of the dashboard server; by default only local access is allowed |
-| `EVOTRIAS_UI_PUBLIC_HOST` | Same as `EVOTRIAS_UI_HOST` | Host name used in the dashboard URL (the `dashboard.url` returned by `configure_run`); does not affect the bind address |
+| `EVOTRIAS_UI_PUBLIC_HOST` | Same as `EVOTRIAS_UI_HOST` | Host name used in the dashboard URL (`dashboard.url` from `configure_run` and `evotrias dashboard` output); does not affect the bind address |
 
-For remote access to the dashboard, set both `EVOTRIAS_UI_HOST=0.0.0.0` and `EVOTRIAS_UI_PUBLIC_HOST=<host name or IP>`; otherwise the printed URL uses `0.0.0.0` as its host and cannot be opened directly. Neither is needed for local access.
+For remote access to the dashboard, set both `EVOTRIAS_UI_HOST=0.0.0.0` and `EVOTRIAS_UI_PUBLIC_HOST=<host name or IP>`; when only `EVOTRIAS_UI_HOST=0.0.0.0` is set, the displayed URL defaults to `127.0.0.1` with a note that all IPv4 interfaces are listened on. Neither is needed for local access. To inspect historical runs after a session ends, run `evotrias dashboard [--host HOST] [--port PORT]` in the workspace directory.
 
 ## Error Conventions
 

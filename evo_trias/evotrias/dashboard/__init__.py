@@ -1,7 +1,3 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
-"""Read-only run dashboard: a small HTTP server plus the static UI in ``static/``.
+"""Read-only workspace dashboard: HTTP server and static UI."""
 
-It only reads run state under ``.evotrias/db`` and never writes anything;
-dependency direction is ``dashboard -> db``.  Started (optionally) by the
-MCP ``configure_run`` tool; observability is never run-critical.
-"""

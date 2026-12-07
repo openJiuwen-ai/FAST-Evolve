@@ -110,7 +110,7 @@ In the launched session, submit the evolution request through the `evolve` skill
 /evolve evolve circle-packing, 2 initial directions, 2 in parallel, 10 tasks
 ```
 
-Once the run parameters are confirmed, EvoTrias creates a run directory under `runs/` and prints the dashboard URL. It then explores several initial directions in parallel and keeps evolving from the current best solution until the task budget is exhausted. The run summary is written to `runs/<run_id>/run_summary.md`.
+Once the run parameters are confirmed, EvoTrias creates a run directory under `runs/` and prints the dashboard URL. It then explores several initial directions in parallel and keeps evolving from the current best solution until the task budget is exhausted. The run summary is written to `runs/<run_id>/run_summary.md`. To inspect historical runs after a session ends, run `evotrias dashboard` in the workspace directory.
 
 ![EvoTrias dashboard showing a Signal Processing run](../assets/evotrias-dashboard.png)
 

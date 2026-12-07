@@ -29,9 +29,20 @@ def dirs(tmp_path, monkeypatch):
     state_root.mkdir()
     project.mkdir()
     monkeypatch.chdir(state_root)
-    monkeypatch.setenv("EVOTRIAS_UI_ENABLED", "0")
     monkeypatch.setenv("EVOTRIAS_NOTES_ENABLED", "0")
+    monkeypatch.setattr(public_tools, "start_dashboard", lambda run_id: _fake_dashboard())
     return state_root, project
+
+
+def _fake_dashboard():
+    class _Fake:
+        port = 4000
+        url = "http://127.0.0.1:4000"
+
+        def url_for(self, run_id: str | None = None) -> str:
+            return f"{self.url}/?run={run_id}" if run_id else self.url
+
+    return _Fake()
 
 
 def _configure(workspace: str, run_id: str = RUN_ID) -> dict:

@@ -10,19 +10,24 @@ the working directory is the workspace.
 from __future__ import annotations
 
 import enum
+import hashlib
+import http.client
 import json
 import math
 import os
 import re
+import sys
 import threading
-import time
-from collections.abc import Iterable
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from evotrias.db import paths
 from evotrias.db.attempts import AttemptRecord, Attempts
@@ -39,38 +44,102 @@ from evotrias.logger import logger
 DEFAULT_DASHBOARD_HOST = "127.0.0.1"
 DEFAULT_DASHBOARD_PORT = 4000
 DASHBOARD_PORT_SEARCH_LIMIT = 100
-UI_ENABLED_ENV = "EVOTRIAS_UI_ENABLED"
 UI_HOST_ENV = "EVOTRIAS_UI_HOST"
 UI_PUBLIC_HOST_ENV = "EVOTRIAS_UI_PUBLIC_HOST"
-FALSE_ENV_VALUES = {"0", "false", "off", "no", "disabled"}
+DASHBOARD_SERVICE_ID = "evotrias-dashboard"
+HEALTH_PROBE_TIMEOUT = 0.5
+
+
+def workspace_fingerprint(workspace: Path | None = None) -> str:
+    """Return a stable non-reversible fingerprint for the normalized workspace directory."""
+    resolved = os.path.normcase(os.path.realpath(str(workspace or Path.cwd())))
+    return hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:16]
+
+
+def format_run_url(base_url: str, run_id: str | None = None) -> str:
+    """Attach a ``?run=<run_id>`` query parameter when ``run_id`` is given."""
+    if not run_id:
+        return base_url
+    return f"{base_url}/?run={quote(run_id, safe='')}"
+
+
+@dataclass(frozen=True)
+class ExistingDashboard:
+    """Handle to an already-running dashboard instance for the same workspace."""
+
+    host: str
+    public_host: str
+    port: int
+    url: str
+    reused: bool = True
+
+    def url_for(self, run_id: str | None = None) -> str:
+        return format_run_url(self.url, run_id)
+
+
+@dataclass(frozen=True)
+class RequestLogEntry:
+    """One HTTP request recorded by the dashboard server."""
+
+    timestamp: str
+    client: str
+    request: str
+    status: int
 
 
 class DashboardServer:
-    """One background HTTP server bound to one evolution run."""
+    """One HTTP server serving all persisted runs in the current workspace."""
 
     def __init__(
         self,
         *,
-        run_id: str,
         host: str = DEFAULT_DASHBOARD_HOST,
-        public_host: str | None = None,
-        preferred_port: int = DEFAULT_DASHBOARD_PORT,
+        port: int | None = None,
+        on_request: Callable[[RequestLogEntry], None] | None = None,
+        _httpd: _DashboardHTTPServer | None = None,
+        _fingerprint: str | None = None,
     ) -> None:
-        self.run_id = run_id
         self.host = host
-        self.public_host = public_host or host
-        self._httpd = _bind_server(run_id=run_id, host=host, preferred_port=preferred_port)
+        self.fingerprint = _fingerprint or workspace_fingerprint()
+        self.public_host = _advertised_host(host)
+        self._on_request = on_request
+        if _httpd is None:
+            httpd, existing = _bind_or_find_server(
+                host=host,
+                port=port,
+                fingerprint=self.fingerprint,
+                on_request=self._emit_request,
+            )
+            if httpd is None:
+                assert existing is not None
+                raise RuntimeError(f"Dashboard is already running for this workspace at {existing.url}")
+            self._httpd = httpd
+        else:
+            self._httpd = _httpd
         self.port = int(self._httpd.server_address[1])
         self.url = f"http://{_format_url_host(self.public_host)}:{self.port}"
+        self.listening_all_ipv4 = self.host == "0.0.0.0"
+        self.reused = False
         self._thread = threading.Thread(
             target=self._httpd.serve_forever,
-            name=f"agent-evolve-ui-{run_id}",
+            name=f"evotrias-dashboard-{self.port}",
             daemon=True,
         )
+
+    def _emit_request(self, entry: RequestLogEntry) -> None:
+        if self._on_request is not None:
+            self._on_request(entry)
+
+    def set_request_listener(self, callback: Callable[[RequestLogEntry], None] | None) -> None:
+        """Attach or clear the HTTP request log callback."""
+        self._on_request = callback
 
     @property
     def is_alive(self) -> bool:
         return self._thread.is_alive()
+
+    def url_for(self, run_id: str | None = None) -> str:
+        return format_run_url(self.url, run_id)
 
     def start(self) -> DashboardServer:
         self._thread.start()
@@ -87,43 +156,83 @@ _servers: dict[str, DashboardServer] = {}
 _servers_lock = threading.Lock()
 
 
-def dashboard_enabled() -> bool:
-    """Return whether automatic dashboard startup is enabled."""
-    value = os.environ.get(UI_ENABLED_ENV)
-    return value is None or value.strip().lower() not in FALSE_ENV_VALUES
+def prepare_dashboard(
+    *,
+    host: str | None = None,
+    port: int | None = None,
+    on_request: Callable[[RequestLogEntry], None] | None = None,
+) -> tuple[DashboardServer | None, ExistingDashboard | None]:
+    """Bind a standalone dashboard server or detect an existing one for this workspace."""
+    bind_host = _configured_host(host, UI_HOST_ENV, DEFAULT_DASHBOARD_HOST)
+    fingerprint = workspace_fingerprint()
+    listener: list[Callable[[RequestLogEntry], None] | None] = [on_request]
+
+    def dispatch(entry: RequestLogEntry) -> None:
+        if listener[0] is not None:
+            listener[0](entry)
+
+    httpd, existing = _bind_or_find_server(
+        host=bind_host,
+        port=port,
+        fingerprint=fingerprint,
+        on_request=dispatch,
+    )
+    if existing is not None:
+        return None, existing
+    assert httpd is not None
+    server = DashboardServer(host=bind_host, on_request=on_request, _httpd=httpd, _fingerprint=fingerprint)
+    listener[0] = server._emit_request
+    return server, None
 
 
 def start_dashboard(
-    run_id: str,
+    run_id: str | None = None,
     *,
     host: str | None = None,
-    public_host: str | None = None,
-    preferred_port: int = DEFAULT_DASHBOARD_PORT,
-) -> DashboardServer | None:
-    """Start or return the dashboard for ``run_id``.
-
-    Binding the socket is the availability check.  This avoids a race between
-    probing a port and starting the server, including when several MCP
-    processes begin runs at nearly the same time.
-    """
-    if not dashboard_enabled():
-        return None
-
+    port: int | None = None,
+) -> DashboardServer | ExistingDashboard:
+    """Reuse an existing workspace dashboard or start one in a background thread."""
     bind_host = _configured_host(host, UI_HOST_ENV, DEFAULT_DASHBOARD_HOST)
-    advertised_host = _configured_host(public_host, UI_PUBLIC_HOST_ENV, bind_host)
+    fingerprint = workspace_fingerprint()
     with _servers_lock:
-        existing = _servers.get(run_id)
-        if existing is not None and existing.is_alive:
-            return existing
-        server = DashboardServer(
-            run_id=run_id,
-            host=bind_host,
-            public_host=advertised_host,
-            preferred_port=preferred_port,
-        ).start()
-        _servers[run_id] = server
-    logger.info(f"run {run_id}: dashboard at {server.url}")
+        existing_local = _servers.get(fingerprint)
+        if existing_local is not None and existing_local.is_alive and port is None and existing_local.host == bind_host:
+            return existing_local
+        httpd, existing_remote = _bind_or_find_server(host=bind_host, port=port, fingerprint=fingerprint)
+        if existing_remote is not None:
+            return existing_remote
+        assert httpd is not None
+        server = DashboardServer(host=bind_host, _httpd=httpd, _fingerprint=fingerprint).start()
+        _servers[fingerprint] = server
+    target_url = server.url_for(run_id)
+    logger.info(f"dashboard started at {target_url}")
     return server
+
+
+def serve_dashboard(*, host: str | None = None, port: int | None = None) -> int:
+    """Run the standalone foreground dashboard in plain terminal mode."""
+    def print_log(entry: RequestLogEntry) -> None:
+        print(f"{entry.timestamp} {entry.client} \"{entry.request}\" {entry.status}", flush=True)
+
+    try:
+        server, existing = prepare_dashboard(host=host, port=port, on_request=print_log)
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    if existing is not None:
+        print(f"EvoTrias Dashboard is already running for this workspace: {existing.url}", flush=True)
+        return 0
+    assert server is not None
+    print(f"Dashboard -> {server.url}", flush=True)
+    if server.listening_all_ipv4:
+        print("Listening on all IPv4 interfaces.", flush=True)
+    try:
+        server._httpd.serve_forever(poll_interval=0.2)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server._httpd.server_close()
+    return 0
 
 
 def build_snapshot(run_id: str) -> dict[str, Any]:
@@ -218,18 +327,12 @@ def build_snapshot(run_id: str) -> dict[str, Any]:
     }
 
 
-def list_runs(current_run_id: str) -> dict[str, Any]:
-    """Return a flat, newest-first index of persisted runs.
-
-    A run exists once the controller has state for it under
-    ``.evotrias/db/runs/<run_id>/``; the agent workspace under ``runs/`` is
-    not consulted.  Keeping this index flat lets one read-only dashboard
-    inspect history without mutating the active controller.
-    """
+def list_runs() -> dict[str, Any]:
+    """Return a flat, start-time-descending index of persisted runs."""
     runs_root = paths.DB_ROOT / "runs"
     entries: list[dict[str, Any]] = []
     if not runs_root.is_dir():
-        return {"current": current_run_id, "runs": entries}
+        return {"runs": entries}
 
     for run_dir in runs_root.iterdir():
         if not run_dir.is_dir() or run_dir.is_symlink() or run_dir.name.startswith("."):
@@ -266,19 +369,11 @@ def list_runs(current_run_id: str) -> dict[str, Any]:
                 "started_at": run_state.created_at or None,
                 "updated_at": updated_at,
                 "task_description": run_state.task_description,
-                "is_launch_run": run_id == current_run_id,
             }
         )
 
-    entries.sort(
-        key=lambda item: (
-            str(item.get("timestamp") or ""),
-            str(item.get("updated_at") or ""),
-            str(item["id"]),
-        ),
-        reverse=True,
-    )
-    return {"current": current_run_id, "runs": entries}
+    entries.sort(key=_run_sort_key, reverse=True)
+    return {"runs": entries}
 
 
 class _DashboardHTTPServer(ThreadingHTTPServer):
@@ -286,42 +381,114 @@ class _DashboardHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = False
 
 
-def _bind_server(*, run_id: str, host: str, preferred_port: int) -> _DashboardHTTPServer:
-    handler = _handler_factory(run_id)
-    if preferred_port == 0:
-        return _DashboardHTTPServer((host, 0), handler)
-    last_error: OSError | None = None
-    for port in range(preferred_port, preferred_port + DASHBOARD_PORT_SEARCH_LIMIT):
+def _validate_explicit_port(port: int) -> int:
+    if not isinstance(port, int) or isinstance(port, bool) or not (1 <= port <= 65535):
+        raise ValueError(f"Port must be an integer between 1 and 65535, got {port!r}.")
+    return port
+
+
+def _bind_or_find_server(
+    *,
+    host: str,
+    port: int | None,
+    fingerprint: str,
+    on_request: Callable[[RequestLogEntry], None] | None = None,
+) -> tuple[_DashboardHTTPServer | None, ExistingDashboard | None]:
+    """Bind an explicit port directly, or scan default ports while probing for same-workspace reuse."""
+    handler = _handler_factory(fingerprint, on_request=on_request)
+    if port is not None:
+        explicit_port = _validate_explicit_port(port)
         try:
-            return _DashboardHTTPServer((host, port), handler)
+            return _DashboardHTTPServer((host, explicit_port), handler), None
+        except OSError as exc:
+            raise RuntimeError(f"Failed to bind dashboard on {host}:{explicit_port}: {exc}") from exc
+
+    last_error: OSError | None = None
+    probe_host = _probe_host(host)
+    for candidate in range(DEFAULT_DASHBOARD_PORT, DEFAULT_DASHBOARD_PORT + DASHBOARD_PORT_SEARCH_LIMIT):
+        try:
+            return _DashboardHTTPServer((host, candidate), handler), None
         except OSError as exc:
             last_error = exc
-            logger.debug(f"run {run_id}: dashboard port {port} busy, trying next")
+            health = _probe_health(probe_host, candidate)
+            if (
+                health is not None
+                and health.get("service") == DASHBOARD_SERVICE_ID
+                and health.get("workspace_fingerprint") == fingerprint
+            ):
+                return None, ExistingDashboard(
+                    host=host,
+                    public_host=_advertised_host(host),
+                    port=candidate,
+                    url=_display_url(host, candidate),
+                )
+            logger.debug(f"dashboard port {candidate} busy, trying next")
     raise RuntimeError(
         f"No dashboard port available on {host} in "
-        f"{preferred_port}-{preferred_port + DASHBOARD_PORT_SEARCH_LIMIT - 1}"
+        f"{DEFAULT_DASHBOARD_PORT}-{DEFAULT_DASHBOARD_PORT + DASHBOARD_PORT_SEARCH_LIMIT - 1}"
     ) from last_error
 
 
-def _handler_factory(run_id: str) -> type[BaseHTTPRequestHandler]:
+def _probe_health(host: str, port: int) -> dict[str, Any] | None:
+    """Probe a local port's ``/api/health`` directly without system proxies."""
+    url = f"http://{_format_url_host(host)}:{port}/api/health"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(url, timeout=HEALTH_PROBE_TIMEOUT) as response:
+            if response.status != HTTPStatus.OK:
+                return None
+            payload = json.loads(response.read().decode("utf-8"))
+    except (OSError, urllib.error.URLError, ValueError, http.client.HTTPException):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _handler_factory(
+    fingerprint: str,
+    *,
+    on_request: Callable[[RequestLogEntry], None] | None = None,
+) -> type[BaseHTTPRequestHandler]:
     static_root = Path(__file__).with_name("static")
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "EvoTriasDashboard/1.0"
+
+        def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
+            if on_request is None:
+                return
+            try:
+                status = int(code)
+            except (TypeError, ValueError):
+                status = 0
+            on_request(
+                RequestLogEntry(
+                    timestamp=datetime.now().strftime("%H:%M:%S"),
+                    client=self.address_string(),
+                    request=str(getattr(self, "requestline", "")),
+                    status=status,
+                )
+            )
 
         def do_GET(self) -> None:  # noqa: N802 - stdlib callback name
             parsed = urlparse(self.path)
             path = parsed.path
             query = parse_qs(parsed.query)
             if path == "/api/health":
-                self._json({"status": "ok", "run_id": run_id})
+                self._json(
+                    {
+                        "status": "ok",
+                        "service": DASHBOARD_SERVICE_ID,
+                        "workspace_fingerprint": fingerprint,
+                    }
+                )
                 return
             if path == "/api/runs":
-                self._json(list_runs(run_id))
+                self._json(list_runs())
                 return
             if path == "/api/snapshot":
-                requested_run_id = str(query.get("run_id", [run_id])[0])
-                selected_run_id = _available_run_id(requested_run_id)
+                values = query.get("run_id")
+                requested_run_id = str(values[0]).strip() if values else ""
+                selected_run_id = _available_run_id(requested_run_id) if requested_run_id else None
                 if selected_run_id is None:
                     logger.warning(f"dashboard: snapshot requested for unknown run {requested_run_id!r}")
                     self._json(
@@ -897,8 +1064,19 @@ def _parse_time(value: Any) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
+_MIN_UTC = datetime.min.replace(tzinfo=UTC)
+
+
 def _activity_sort_key(event: dict[str, Any]) -> datetime:
-    return _parse_time(event.get("timestamp")) or datetime.min.replace(tzinfo=UTC)
+    return _parse_time(event.get("timestamp")) or _MIN_UTC
+
+
+def _run_sort_key(item: dict[str, Any]) -> tuple[int, datetime, str]:
+    """Sort by valid start time, falling back to update time, placing invalid ones last."""
+    timestamp = _parse_time(item.get("started_at")) or _parse_time(item.get("updated_at"))
+    if timestamp is None:
+        return (0, _MIN_UTC, str(item["id"]))
+    return (1, timestamp, str(item["id"]))
 
 
 def _latest_timestamp(values: Iterable[Any]) -> str | None:
@@ -933,6 +1111,30 @@ def _configured_host(value: str | None, env_name: str, default: str) -> str:
     return str(configured or default).strip() or default
 
 
+def _env_public_host() -> str | None:
+    value = os.environ.get(UI_PUBLIC_HOST_ENV)
+    if value is None:
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+def _probe_host(bind_host: str) -> str:
+    if bind_host == "0.0.0.0":
+        return "127.0.0.1"
+    if bind_host == "::":
+        return "::1"
+    return bind_host
+
+
+def _advertised_host(bind_host: str) -> str:
+    return _env_public_host() or _probe_host(bind_host)
+
+
+def _display_url(bind_host: str, port: int) -> str:
+    return f"http://{_format_url_host(_advertised_host(bind_host))}:{port}"
+
+
 def _format_url_host(host: str) -> str:
     """Format an IPv6 host for a URL while leaving names and IPv4 unchanged."""
     if ":" in host and not host.startswith("["):
@@ -946,41 +1148,3 @@ def _utc_now() -> datetime:
 
 def _now_iso() -> str:
     return _utc_now().isoformat()
-
-
-def main() -> None:
-    """Serve a persisted run for local inspection or dashboard development."""
-    import argparse
-
-    parser = argparse.ArgumentParser(description="Serve an EvoTrias run dashboard.")
-    parser.add_argument("run_id", help="Run id under .evotrias/db/runs/ (relative to cwd).")
-    parser.add_argument(
-        "--host",
-        default=None,
-        help=f"Bind address (default: ${UI_HOST_ENV} or {DEFAULT_DASHBOARD_HOST}).",
-    )
-    parser.add_argument(
-        "--public-host",
-        default=None,
-        help=f"Public URL host (default: ${UI_PUBLIC_HOST_ENV} or bind address).",
-    )
-    parser.add_argument("--port", type=int, default=DEFAULT_DASHBOARD_PORT)
-    args = parser.parse_args()
-    server = start_dashboard(
-        args.run_id,
-        host=args.host,
-        public_host=args.public_host,
-        preferred_port=args.port,
-    )
-    if server is None:
-        raise SystemExit("Dashboard startup is disabled by EVOTRIAS_UI_ENABLED.")
-    print(f"EvoTrias UI: {server.url}", flush=True)
-    try:
-        while True:
-            time.sleep(3600)
-    except KeyboardInterrupt:
-        server.stop()
-
-
-if __name__ == "__main__":
-    main()
