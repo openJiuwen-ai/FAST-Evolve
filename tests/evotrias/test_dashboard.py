@@ -209,6 +209,9 @@ def test_configure_run_freezes_feature_flags_into_config(tmp_path, monkeypatch):
         url = "http://127.0.0.1:4567"
         port = 4567
 
+        def url_for(self, target_run_id: str | None = None) -> str:
+            return f"{self.url}/?run={target_run_id}" if target_run_id else self.url
+
     def fake_start_dashboard(*args, **kwargs):
         captured["args"] = args
         captured["kwargs"] = kwargs
@@ -221,26 +224,36 @@ def test_configure_run_freezes_feature_flags_into_config(tmp_path, monkeypatch):
     result = public_tools_module.evolve_configure_run(run_id, max_total_tasks=20)
 
     assert result["meta_evolve"]["enabled"] is False
+    assert result["dashboard"] == {
+        "enabled": True,
+        "started": True,
+        "url": f"http://127.0.0.1:4567/?run={run_id}",
+        "port": 4567,
+    }
     config = Config(run_id)
     assert config.meta_evolve.enabled is False
     assert config.notes.enabled is False
-    # The dashboard reads flags from config.json itself; nothing is passed in.
     assert captured == {"args": (run_id,), "kwargs": {}}
 
 
 def test_list_runs_returns_flat_history_for_named_and_legacy_ids(tmp_path, monkeypatch):
     _seed_run()
     history_run_id = _seed_history_run()
+    with RunState(RUN_ID) as state:
+        state.created_at = "2026-07-15T01:01:01+00:00"
+    with RunState(history_run_id) as state:
+        state.created_at = "2026-07-14T01:01:01+00:00"
     monkeypatch.setattr(
         dashboard_module,
         "_utc_now",
         lambda: datetime(2026, 7, 15, 1, 4, tzinfo=UTC),
     )
 
-    history = list_runs(RUN_ID)
+    history = list_runs()
 
-    assert history["current"] == RUN_ID
+    assert "current" not in history
     assert [item["id"] for item in history["runs"]] == [RUN_ID, history_run_id]
+    assert all("is_launch_run" not in item for item in history["runs"])
     assert history["runs"][0]["label"] == "signal_processing"
     assert history["runs"][0]["timestamp"] == "20260715010101"
     assert history["runs"][0]["status"] == "running"
@@ -250,32 +263,88 @@ def test_list_runs_returns_flat_history_for_named_and_legacy_ids(tmp_path, monke
     assert history["runs"][1]["status"] == "stopped"
 
 
-def test_dashboard_uses_next_port_and_serves_snapshot(tmp_path):
+def test_list_runs_sorts_by_start_time_with_update_fallback_and_invalid_last(tmp_path):
+    for run_id, created_at, updated_at in (
+        ("oldest_run", "2026-07-10T01:00:00+00:00", "2026-07-16T01:00:00+00:00"),
+        ("newest_started", "2026-07-15T05:00:00+00:00", "2026-07-15T05:00:00+00:00"),
+        ("fallback_updated", "not-a-timestamp", "2026-07-14T05:00:00+00:00"),
+        ("invalid_both", "bad", "also-bad"),
+    ):
+        with RunState(run_id) as state:
+            state.created_at = created_at
+            state.updated_at = updated_at
+        # Avoid mtime masking invalid_both by stripping stat fallback via monkeypatch? No, test directly via _run_sort_key too.
+
+    ordered = sorted(
+        [
+            {"id": "oldest_run", "started_at": "2026-07-10T01:00:00+00:00", "updated_at": "2026-07-16T01:00:00+00:00"},
+            {"id": "newest_started", "started_at": "2026-07-15T05:00:00+00:00", "updated_at": "2026-07-15T05:00:00+00:00"},
+            {"id": "fallback_updated", "started_at": "not-a-timestamp", "updated_at": "2026-07-14T05:00:00+00:00"},
+            {"id": "invalid_both", "started_at": "bad", "updated_at": "also-bad"},
+        ],
+        key=dashboard_module._run_sort_key,
+        reverse=True,
+    )
+    assert [item["id"] for item in ordered] == [
+        "newest_started",
+        "fallback_updated",
+        "oldest_run",
+        "invalid_both",
+    ]
+
+
+def test_list_runs_in_empty_workspace_returns_empty_list(tmp_path):
+    assert list_runs() == {"runs": []}
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def test_dashboard_serves_health_runs_and_requires_snapshot_run_id(tmp_path):
     _seed_run()
     history_run_id = _seed_history_run()
-    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    blocker.bind(("127.0.0.1", 0))
-    blocker.listen(1)
-    preferred = blocker.getsockname()[1]
-    if preferred >= 65535:
-        blocker.close()
-        return
+    with RunState(RUN_ID) as state:
+        state.created_at = "2026-07-15T01:01:01+00:00"
+    with RunState(history_run_id) as state:
+        state.created_at = "2026-07-14T01:01:01+00:00"
 
-    server = DashboardServer(run_id=RUN_ID, preferred_port=preferred).start()
+    port = _free_port()
+    server = DashboardServer(port=port).start()
     try:
-        assert server.port > preferred
         with urllib.request.urlopen(f"{server.url}/api/health", timeout=3) as response:
             health = json.loads(response.read())
-        assert health == {"status": "ok", "run_id": RUN_ID}
+        assert health == {
+            "status": "ok",
+            "service": dashboard_module.DASHBOARD_SERVICE_ID,
+            "workspace_fingerprint": dashboard_module.workspace_fingerprint(tmp_path),
+        }
+        assert "run_id" not in health
+        assert str(tmp_path) not in json.dumps(health)
 
-        with urllib.request.urlopen(f"{server.url}/api/snapshot", timeout=3) as response:
-            snapshot = json.loads(response.read())
-        assert snapshot["best"]["fitness"] == 0.7
-        assert snapshot["best"]["metrics"]["bad"] is None
+        with pytest.raises(urllib.error.HTTPError) as no_param:
+            urllib.request.urlopen(f"{server.url}/api/snapshot", timeout=3)
+        assert no_param.value.code == 404
+
+        with pytest.raises(urllib.error.HTTPError) as empty_param:
+            urllib.request.urlopen(f"{server.url}/api/snapshot?run_id=", timeout=3)
+        assert empty_param.value.code == 404
+
+        with pytest.raises(urllib.error.HTTPError) as traversal:
+            urllib.request.urlopen(f"{server.url}/api/snapshot?run_id=../other", timeout=3)
+        assert traversal.value.code == 404
 
         with urllib.request.urlopen(f"{server.url}/api/runs", timeout=3) as response:
             history = json.loads(response.read())
+        assert "current" not in history
         assert [item["id"] for item in history["runs"]] == [RUN_ID, history_run_id]
+
+        with urllib.request.urlopen(f"{server.url}/api/snapshot?run_id={quote(RUN_ID)}", timeout=3) as response:
+            snapshot = json.loads(response.read())
+        assert snapshot["best"]["fitness"] == 0.7
+        assert snapshot["best"]["metrics"]["bad"] is None
 
         history_url = f"{server.url}/api/snapshot?run_id={quote(history_run_id)}"
         with urllib.request.urlopen(history_url, timeout=3) as response:
@@ -288,39 +357,157 @@ def test_dashboard_uses_next_port_and_serves_snapshot(tmp_path):
         assert missing.value.code == 404
     finally:
         server.stop()
+
+
+def test_explicit_port_fails_immediately_without_probing_or_fallback(tmp_path, monkeypatch):
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    busy_port = int(blocker.getsockname()[1])
+    probed = []
+    monkeypatch.setattr(dashboard_module, "_probe_health", lambda host, port: probed.append((host, port)))
+    try:
+        with pytest.raises(RuntimeError, match=f"127.0.0.1:{busy_port}"):
+            DashboardServer(port=busy_port)
+        assert probed == []
+    finally:
+        blocker.close()
+
+
+def test_default_scan_skips_other_occupant_and_reuses_same_workspace(tmp_path, monkeypatch, capsys):
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    base_port = int(blocker.getsockname()[1])
+    if base_port >= 65530:
+        blocker.close()
+        return
+
+    monkeypatch.setattr(dashboard_module, "DEFAULT_DASHBOARD_PORT", base_port)
+    monkeypatch.setattr(dashboard_module, "DASHBOARD_PORT_SEARCH_LIMIT", 5)
+    monkeypatch.setattr(dashboard_module, "HEALTH_PROBE_TIMEOUT", 0.1)
+
+    server = DashboardServer().start()
+    try:
+        # Skipped blocker on base_port and bound a subsequent port
+        assert server.port > base_port
+
+        # Same workspace serve_dashboard detects existing server, prints URL and exits 0
+        rc = dashboard_module.serve_dashboard()
+        assert rc == 0
+        assert server.url in capsys.readouterr().out
+
+        # start_dashboard from MCP also reuses the already-running workspace dashboard
+        dashboard_module._servers.clear()
+        reused = dashboard_module.start_dashboard(RUN_ID)
+        assert reused.reused is True
+        assert reused.port == server.port
+        assert reused.url_for(RUN_ID) == f"{server.url}/?run={RUN_ID}"
+
+        # Different workspace skips this dashboard and binds its own port
+        other_ws = tmp_path / "other_workspace"
+        other_ws.mkdir()
+        monkeypatch.chdir(other_ws)
+        other_server = DashboardServer().start()
+        try:
+            assert other_server.port > server.port
+        finally:
+            other_server.stop()
+    finally:
+        server.stop()
         blocker.close()
 
 
 def test_dashboard_uses_remote_bind_and_public_hosts_from_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("EVOTRIAS_UI_HOST", "0.0.0.0")
     monkeypatch.setenv("EVOTRIAS_UI_PUBLIC_HOST", "gpu.example.test")
+    port = _free_port()
 
-    server = dashboard_module.start_dashboard(RUN_ID, preferred_port=0)
-    assert server is not None
+    server = dashboard_module.start_dashboard(RUN_ID, port=port)
+    assert isinstance(server, DashboardServer)
     try:
         assert server.host == "0.0.0.0"
         assert server.public_host == "gpu.example.test"
         assert server.url == f"http://gpu.example.test:{server.port}"
+        assert server.url_for(RUN_ID) == f"http://gpu.example.test:{server.port}/?run={RUN_ID}"
         with urllib.request.urlopen(f"http://127.0.0.1:{server.port}/api/health", timeout=3) as response:
-            assert json.loads(response.read()) == {"status": "ok", "run_id": RUN_ID}
+            health = json.loads(response.read())
+        assert health["status"] == "ok"
+        assert health["service"] == dashboard_module.DASHBOARD_SERVICE_ID
+        assert health["workspace_fingerprint"] == dashboard_module.workspace_fingerprint(tmp_path)
     finally:
         server.stop()
-        dashboard_module._servers.pop(RUN_ID, None)
+        dashboard_module._servers.clear()
 
 
 def test_dashboard_keeps_loopback_default_when_remote_hosts_are_unset(tmp_path, monkeypatch):
     monkeypatch.delenv("EVOTRIAS_UI_HOST", raising=False)
     monkeypatch.delenv("EVOTRIAS_UI_PUBLIC_HOST", raising=False)
+    port = _free_port()
 
-    server = dashboard_module.start_dashboard(RUN_ID, preferred_port=0)
-    assert server is not None
+    server = dashboard_module.start_dashboard(RUN_ID, port=port)
+    assert isinstance(server, DashboardServer)
     try:
         assert server.host == dashboard_module.DEFAULT_DASHBOARD_HOST
         assert server.public_host == dashboard_module.DEFAULT_DASHBOARD_HOST
         assert server.url == f"http://127.0.0.1:{server.port}"
     finally:
         server.stop()
-        dashboard_module._servers.pop(RUN_ID, None)
+        dashboard_module._servers.clear()
+
+
+def test_serve_dashboard_on_all_interfaces_without_public_host_prints_loopback_notice(monkeypatch, capsys):
+    monkeypatch.delenv("EVOTRIAS_UI_PUBLIC_HOST", raising=False)
+    port = _free_port()
+
+    class _InterruptOnce:
+        def __init__(self, real_httpd):
+            self._real = real_httpd
+            self.server_address = real_httpd.server_address
+
+        def serve_forever(self, poll_interval=0.5):
+            raise KeyboardInterrupt
+
+        def server_close(self):
+            self._real.server_close()
+
+    real_bind = dashboard_module._bind_or_find_server
+
+    def fake_bind(**kwargs):
+        httpd, existing = real_bind(**kwargs)
+        return (_InterruptOnce(httpd) if httpd is not None else None), existing
+
+    monkeypatch.setattr(dashboard_module, "_bind_or_find_server", fake_bind)
+
+    rc = dashboard_module.serve_dashboard(host="0.0.0.0", port=port)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert f"http://127.0.0.1:{port}" in out
+    assert "Listening on all IPv4 interfaces." in out
+
+
+def test_probe_health_bypasses_system_proxy(tmp_path, monkeypatch):
+    port = _free_port()
+    server = DashboardServer(port=port).start()
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    try:
+        health = dashboard_module._probe_health("127.0.0.1", port)
+        assert health is not None
+        assert health["service"] == dashboard_module.DASHBOARD_SERVICE_ID
+    finally:
+        server.stop()
+
+
+def test_dashboard_static_handles_empty_and_not_found_states():
+    static_root = Path(dashboard_module.__file__).with_name("static")
+    javascript = (static_root / "app.js").read_text(encoding="utf-8")
+
+    assert "No runs found in this workspace" in javascript
+    assert "function renderEmptyWorkspace" in javascript
+    assert "function renderRunNotFound" in javascript
+    assert "launchRunId" not in javascript
+    assert "data.current" not in javascript
 
 
 def test_dashboard_includes_robust_chart_scale_controls():

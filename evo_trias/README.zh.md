@@ -110,7 +110,7 @@ evotrias
 /evolve evolve circle-packing, 2 initial directions, 2 in parallel, 10 tasks
 ```
 
-确认运行参数后，EvoTrias 在 `runs/` 下创建运行目录并输出仪表盘地址，随后从多个初始方向并行探索，再围绕当前最优解持续进化，直至任务预算耗尽。运行总结位于 `runs/<run_id>/run_summary.md`。
+确认运行参数后，EvoTrias 在 `runs/` 下创建运行目录并输出仪表盘地址，随后从多个初始方向并行探索，再围绕当前最优解持续进化，直至任务预算耗尽。运行总结位于 `runs/<run_id>/run_summary.md`。会话结束后如需回看历史运行，可在工作区目录执行 `evotrias dashboard` 独立启动仪表盘。
 
 ![EvoTrias 仪表盘展示 Signal Processing 任务的运行情况](../assets/evotrias-dashboard.png)
 

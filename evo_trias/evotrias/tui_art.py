@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
-"""Static art for the setup TUI: palette (design.md §6.5), dino and banner (§6.4)."""
+"""Shared static art for EvoTrias TUIs: palette, dino, and gradient banner."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ LEFT_HEIGHT = len(DINO_ART) + len(BANNER)
 MOODS = {
     "welcome": ("o", "Hi!"),
     "ask": ("O", "?"),
-    "done": ("^", "✦"),
+    "happy": ("^", "✦"),
     "error": ("x", ""),
 }
 
