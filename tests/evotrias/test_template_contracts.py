@@ -320,6 +320,12 @@ def test_jiuwenswarm_skill_tool_loads_by_name():
     assert JiuwenswarmHarness().tool_names["skill"] == "skill_tool"
 
 
+def test_final_report_formats_both_paths_as_inline_code(rendered):
+    report = rendered.text(MASTER_SKILL).split("### 5.3 Report", 1)[1]
+    for ref in ("report_ref", "summary_ref"):
+        assert f"{ref}: `<finalize_result.{ref}>`" in report.splitlines()
+
+
 def test_only_jiuwenswarm_delivers_the_run_summaries_as_files(rendered):
     # the Web UI's artifact list shows only files sent with send_file_to_user
     report = rendered.text(MASTER_SKILL).split("### 5.3 Report", 1)[1].split("## Error Handling", 1)[0]
