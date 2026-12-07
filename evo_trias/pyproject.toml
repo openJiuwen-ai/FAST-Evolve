@@ -10,12 +10,19 @@ description = "EvoTrias is a program evolution plugin for coding agents."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
+authors = [
+    { name = "Taylor Lab, Huawei Technologies Co., Ltd." },
+]
 dependencies = [
     "fastmcp>=3.3.0",
     "jinja2>=3.1",
     "ruamel.yaml>=0.18",
     "textual>=8.2",
 ]
+
+[project.urls]
+Homepage = "https://evotrias.github.io/"
+Repository = "https://github.com/openJiuwen-ai/FAST-Evolve"
 
 [project.scripts]
 evotrias = "evotrias.cli:main"
