@@ -71,16 +71,73 @@ def test_help_is_evotrias_own(launched, capsys):
         cli.main(["--help"])
 
     assert exit_info.value.code == 0
-    assert "setup" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "setup" in out
+    assert "dashboard" in out
     assert launched == []
 
 
-@pytest.mark.parametrize("args", [["foo"], ["setup", "claud"]], ids=["command", "harness"])
+@pytest.mark.parametrize(
+    "args",
+    [["foo"], ["setup", "claud"], ["dashboard", "--port", "0"], ["dashboard", "--port", "65536"], ["dashboard", "--port", "abc"]],
+    ids=["command", "harness", "port-zero", "port-overflow", "port-non-int"],
+)
 def test_bad_command_line_exits_2(launched, args):
     with pytest.raises(SystemExit) as exit_info:
         cli.main(args)
 
     assert exit_info.value.code == 2
+    assert launched == []
+
+
+# ---- dashboard ----
+
+
+def test_dashboard_refuses_non_workspace(monkeypatch, workspace, launched, capsys):
+    from evotrias.dashboard import dashboard_tui as dashboard_tui_module
+
+    calls = []
+    monkeypatch.setattr(dashboard_tui_module, "dashboard_tui", lambda *, host, port: calls.append((host, port)) or 0)
+
+    assert cli.main(["dashboard"]) == 1
+    assert capsys.readouterr().err == 'No EvoTrias workspace here. Run "evotrias setup" first.\n'
+    assert calls == []
+    assert launched == []
+
+
+def test_dashboard_subcommand_dispatches_host_and_port(monkeypatch, workspace, launched):
+    from evotrias.dashboard import dashboard_tui as dashboard_tui_module
+
+    _bind(workspace, "claude")
+    calls = []
+    monkeypatch.setattr(dashboard_tui_module, "dashboard_tui", lambda *, host, port: calls.append((host, port)) or 0)
+
+    assert cli.main(["dashboard"]) == 0
+    assert cli.main(["dashboard", "--host", "0.0.0.0", "--port", "4010"]) == 0
+    assert calls == [(None, None), ("0.0.0.0", 4010)]
+    assert launched == []
+
+
+def test_dashboard_allows_directory_with_persisted_runs(monkeypatch, workspace, launched):
+    from evotrias.dashboard import dashboard_tui as dashboard_tui_module
+
+    (workspace / ".evotrias" / "db" / "runs").mkdir(parents=True)
+    calls = []
+    monkeypatch.setattr(dashboard_tui_module, "dashboard_tui", lambda *, host, port: calls.append((host, port)) or 0)
+
+    assert cli.main(["dashboard"]) == 0
+    assert calls == [(None, None)]
+    assert launched == []
+
+
+def test_dashboard_help_is_available(launched, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["dashboard", "--help"])
+
+    assert exit_info.value.code == 0
+    out = capsys.readouterr().out
+    assert "--host" in out
+    assert "--port" in out
     assert launched == []
 
 

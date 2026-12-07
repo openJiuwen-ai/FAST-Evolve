@@ -22,7 +22,8 @@ from textual.widgets.option_list import Option
 from evotrias.setup.harness.base import Harness
 from evotrias.setup.harness.registry import HARNESSES, get_harness
 from evotrias.setup.install import install
-from evotrias.setup.tui_art import (
+from evotrias.setup.workspace import read_active_harness
+from evotrias.tui_art import (
     AMBER,
     BG,
     CLAY,
@@ -39,7 +40,6 @@ from evotrias.setup.tui_art import (
     TEAL,
     render_dino,
 )
-from evotrias.setup.workspace import read_active_harness
 
 # install itself takes milliseconds; pace the steps so each line can be seen
 STEP_INTERVAL_S = 0.15
@@ -304,7 +304,7 @@ class SetupApp(App[int]):
             )
         message = "\n\n".join([message, *harness.setup_notes])
         self.query_one("#done-body", Static).update(message)
-        self._show("done", "done")
+        self._show("done", "happy")
         self.query_one("#exit", Button).focus()
 
     async def action_quit(self) -> None:
