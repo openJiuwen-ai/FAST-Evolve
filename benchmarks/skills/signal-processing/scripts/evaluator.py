@@ -40,7 +40,7 @@ def safe_float(value):
         if np.isnan(value) or np.isinf(value):
             return 0.0
         return float(value)
-    except:
+    except Exception:
         return 0.0
 
 
@@ -204,14 +204,14 @@ def evaluate(program_path: str, timeout_seconds: int = 360) -> dict[str, Any]:
                         noise_after = np.var(filtered_signal[:min_length] - aligned_clean)
                         noise_reduction = (noise_before - noise_after) / noise_before if noise_before > 0 else 0
                         noise_reduction = max(0, noise_reduction)
-                except:
+                except Exception:
                     pass
 
                 metrics = {"slope_changes": safe_float(S), "lag_error": safe_float(L_recent), "avg_error": safe_float(L_avg), "false_reversals": safe_float(R), "composite_score": safe_float(composite_score), "correlation": safe_float(correlation), "noise_reduction": safe_float(noise_reduction), "execution_time": safe_float(execution_time)}
                 all_scores.append(composite_score)
                 all_metrics.append(metrics)
                 successful_runs += 1
-            except:
+            except Exception:
                 continue
 
         if successful_runs == 0:
