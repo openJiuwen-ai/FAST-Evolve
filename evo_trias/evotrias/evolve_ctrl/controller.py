@@ -549,9 +549,7 @@ def _in_root_phase(run_id: str, config: Config) -> bool:
     monotonic and evolution tasks are only minted after it reaches the
     root number, so this flips exactly once per run.
     """
-    pool = scheduler.pool_snapshot(run_id)
-    finished = len(pool.completed) + len(pool.failed)
-    return finished < config.scheduler.lineage_root_number
+    return scheduler.pool_snapshot(run_id).finished_count < config.scheduler.lineage_root_number
 
 
 def _progress(run_id: str, config: Config) -> float:
@@ -561,13 +559,7 @@ def _progress(run_id: str, config: Config) -> float:
 
 
 def _task_count(run_id: str) -> int:
-    """Return the number of unique tasks registered in this run.
-
-    Attempts intentionally retains every retry for Notes and diagnostics,
-    so its row count must not be used as the task-budget counter.
-    """
-    attempt_task_ids = {a.task_id for a in Attempts(run_id) if a.task_id}
-    return max(len(TaskContexts(run_id)), len(attempt_task_ids))
+    return scheduler.pool_snapshot(run_id).total_count
 
 
 def _parent_ref(pool: SuccessPool, parent_id: str | None) -> dict[str, Any]:

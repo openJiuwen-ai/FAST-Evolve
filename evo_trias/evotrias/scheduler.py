@@ -54,8 +54,8 @@ def top_up_tasks(run_id: str, target: int, max_tasks: int) -> list[str]:
         target = 0
     created: list[str] = []
     with TaskPool(run_id) as pool:
-        current = len(pool.created) + len(pool.pending) + len(pool.queued) + len(pool.running)
-        already = pool.next_seq - 1
+        current = pool.unfinished_count
+        already = pool.total_count
         budget_target = current + max(max_tasks - already, 0)
         if budget_target < target:
             logger.info(

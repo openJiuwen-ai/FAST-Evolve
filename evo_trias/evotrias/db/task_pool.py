@@ -48,6 +48,18 @@ class TaskPool(DBObject):
     def __init__(self, run_id: str):
         super().__init__(paths.run_dir(run_id) / paths.TASK_POOL)
 
+    @property
+    def unfinished_count(self) -> int:
+        return len(self.created) + len(self.pending) + len(self.queued) + len(self.running)
+
+    @property
+    def finished_count(self) -> int:
+        return len(self.completed) + len(self.failed)
+
+    @property
+    def total_count(self) -> int:
+        return self.unfinished_count + self.finished_count
+
     def next_task_id(self) -> str:
         """Mint the next task id; persists only when called inside ``with``."""
         seq = self.next_seq
