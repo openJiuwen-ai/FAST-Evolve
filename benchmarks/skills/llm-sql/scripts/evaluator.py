@@ -42,7 +42,9 @@ def run_evolved(
     return results, end
 
 
-def run(filename, alg="", col_merge=[]):
+def run(filename, alg="", col_merge=None):
+    if col_merge is None:
+        col_merge = []
     master_df = pd.read_csv(filename)
 
     print(f"Evaluate master df shape: {master_df.shape}")
