@@ -10,7 +10,7 @@ from evotrias.db.meta_guidance_state import Guidance, MetaGuidanceState
 from evotrias.db.note_requests import NoteRequest, NoteRequests
 from evotrias.db.notes import Note, Notes, NoteTrigger
 from evotrias.db.notes_events import NotesEvents
-from evotrias.db.task_contexts import TaskContexts
+from evotrias.db.task_pool import TaskAssigned, TaskFailed, TaskPool
 from evotrias.evolve_ctrl import controller as ctrl
 from evotrias.evolve_ctrl import meta_guidance as meta_guidance_module
 from evotrias.evolve_ctrl.inspiration_selector import LineageBoltzmannInspirationSelector, _inspiration
@@ -160,10 +160,10 @@ def test_meta_disabled_observes_plateau_without_requesting_guidance(tmp_path, mo
     assert "s3_activity" not in result["diagnostics"]
 
 
-def test_hard_budget_still_stops(tmp_path, monkeypatch):
+def test_failed_task_without_attempt_exhausts_budget(tmp_path, monkeypatch):
     run_id = _run(tmp_path, monkeypatch, max_total_tasks=1)
-    with TaskContexts(run_id) as contexts:
-        contexts.get("task_001", create=True)
+    with TaskPool(run_id) as pool:
+        pool.failed[pool.next_task_id()] = TaskFailed()
 
     result = ctrl.check_convergence(run_id, concurrency=1)
 
@@ -174,6 +174,8 @@ def test_hard_budget_still_stops(tmp_path, monkeypatch):
 def test_retries_do_not_consume_task_budget(tmp_path, monkeypatch):
     monkeypatch.setenv("EVOTRIAS_NOTES_ENABLED", "0")
     run_id = _run(tmp_path, monkeypatch, max_total_tasks=3)
+    with TaskPool(run_id) as pool:
+        pool.running[pool.next_task_id()] = TaskAssigned(agent_id="agent")
 
     for index in range(1, 4):
         result_path = tmp_path / f"attempt_{index:03d}.json"
