@@ -12,25 +12,28 @@ from evotrias.db.agent_index import AgentInfo
 from evotrias.db.attempts import AttemptRecord, Attempts
 from evotrias.db.session_map import SessionMap
 from evotrias.enums_and_consts import Agents
+from evotrias.evolve_ctrl import controller as ctrl
 from evotrias.hooks import broker, hook_manager
 from evotrias.hooks.claude import permission_hooks as perm_glue
 from evotrias.hooks.claude import scheduler_hooks as sched_glue
 
 
-def _record_success(run_id: str, task_id: str, fitness: float) -> None:
-    """Stand in for the controller's record_attempt: one successful attempt on disk."""
+def _record_attempt(run_id: str, task_id: str, attempt_id: str, fitness: float | None) -> None:
+    """Stand in for record_attempt, using None for a failed evaluation."""
     Attempts(run_id).append(
         AttemptRecord(
-            id="attempt_001",
+            id=attempt_id,
             run_id=run_id,
             task_id=task_id,
             subagent_id="agent",
-            artifact_ref=f"runs/{run_id}/tasks/{task_id}/attempts/attempt_001/solution.py",
+            artifact_ref=f"runs/{run_id}/tasks/{task_id}/attempts/{attempt_id}/solution.py",
             parent_id=None,
             inspiration_ids=[],
             generation=0,
-            verification_result={"status": "success", "fitness": fitness},
-            in_success_pool=True,
+            verification_result=(
+                {"status": "success", "fitness": fitness} if fitness is not None else {"status": "error"}
+            ),
+            in_success_pool=fitness is not None,
         )
     )
 
@@ -329,24 +332,36 @@ def test_configure_run_post_without_session_id_registers_nothing(tmp_env):
     assert SessionMap().sessions == {}
 
 
-def test_subagent_stop_completes_task_from_recorded_success(tmp_env):
+@pytest.mark.parametrize(
+    ("event", "fields", "scores"),
+    [
+        ("subagent_stop", {"hook_event_name": "SubagentStop"}, [None, 0.91]),
+        ("stop_failure", {"hook_event_name": "StopFailure", "error": "rate_limit"}, [0.91]),
+    ],
+)
+def test_executor_exit_preserves_recorded_success(tmp_env, event, fields, scores):
     sched.remember_session_run("sess-1", "run-W")
     sched.top_up_tasks("run-W", target=1, max_tasks=100)
     _start_executor("run-W", "agent-10")
-    _record_success("run-W", "task_001", 0.91)
+    for index, fitness in enumerate(scores, start=1):
+        _record_attempt("run-W", "task_001", f"attempt_{index:03d}", fitness)
+    attempts = list(Attempts("run-W"))
     payload = {
         "session_id": "sess-1",
         "agent_id": "agent-10",
         "agent_type": "evotrias-task-executor",
-        "hook_event_name": "SubagentStop",
+        **fields,
     }
-    hook_manager.dispatch("claude", "subagent_stop", payload)
+    hook_manager.dispatch("claude", event, payload)
     snap = sched.pool_snapshot("run-W")
     assert _fitness(snap.completed) == {"task_001": 0.91}
     assert snap.running == {}
+    assert snap.failed == {}
+    assert list(Attempts("run-W")) == attempts
 
 
-def test_subagent_stop_fails_task_with_last_message(tmp_env):
+@pytest.mark.parametrize("message", ["I could not produce a solution: verifier timed out repeatedly." * 5, ""])
+def test_subagent_stop_fails_task_with_last_message(tmp_env, message):
     sched.remember_session_run("sess-1", "run-V")
     sched.top_up_tasks("run-V", target=1, max_tasks=100)
     _start_executor("run-V", "agent-11")
@@ -355,14 +370,107 @@ def test_subagent_stop_fails_task_with_last_message(tmp_env):
         "agent_id": "agent-11",
         "agent_type": "evotrias-task-executor",
         "hook_event_name": "SubagentStop",
-        "last_assistant_message": "I could not produce a solution: verifier timed out repeatedly." * 5,
+        "last_assistant_message": message,
     }
     hook_manager.dispatch("claude", "subagent_stop", payload)
     snap = sched.pool_snapshot("run-V")
     assert "task_001" in snap.failed
     reason = snap.failed["task_001"].reason
-    assert len(reason) <= 200
-    assert "verifier timed out" in reason
+    assert reason == (message[:200] or "no successful attempt recorded and no assistant message")
+
+
+def test_stop_failure_alone_releases_root_for_next_dispatch(tmp_env):
+    run_id = "run-root"
+    ctrl.configure_run(
+        run_id,
+        task_info={"task_description": "test root failure"},
+        configs={"lineage_root_number": 1, "max_concurrent_tasks": 1, "max_total_tasks": 2},
+    )
+    sched.remember_session_run("sess-1", run_id)
+    assert ctrl.check_convergence(run_id, concurrency=1)["tasks_to_create"] == 1
+    _start_executor(run_id, "agent-1")
+    assert ctrl.check_convergence(run_id, concurrency=1)["tasks_to_create"] == 0
+
+    hook_manager.dispatch(
+        "claude",
+        "stop_failure",
+        {
+            "hook_event_name": "StopFailure",
+            "session_id": "sess-1",
+            "agent_id": "agent-1",
+            "agent_type": "evotrias-task-executor",
+            "error": "unknown",
+        },
+    )
+
+    snap = sched.pool_snapshot(run_id)
+    assert _reasons(snap.failed) == {"task_001": "claude_stop_failure:unknown"}
+    assert snap.running == {}
+    assert snap.created == []
+    assert ctrl.check_convergence(run_id, concurrency=1)["tasks_to_create"] == 1
+    out = hook_manager.dispatch(
+        "claude",
+        "pre_tool_use",
+        {
+            "session_id": "sess-1",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Agent",
+            "tool_input": _spawn_tool_input(),
+        },
+    )
+    dispatched = out["hookSpecificOutput"]["updatedInput"]
+    assert dispatched["description"] == "task_002"
+    hook_manager.dispatch(
+        "claude",
+        "post_tool_use",
+        {
+            "session_id": "sess-1",
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Agent",
+            "tool_input": dispatched,
+            "tool_response": {"agentId": "agent-2", "description": "task_002"},
+        },
+    )
+    hook_manager.dispatch(
+        "claude",
+        "subagent_start",
+        {
+            "session_id": "sess-1",
+            "hook_event_name": "SubagentStart",
+            "agent_id": "agent-2",
+            "agent_type": "evotrias-task-executor",
+        },
+    )
+    assert _agents(sched.pool_snapshot(run_id).running) == {"task_002": "agent-2"}
+
+
+def test_stop_failure_only_settles_matching_executor_in_session_run(tmp_env):
+    sched.remember_session_run("sess-1", "run-A")
+    sched.remember_session_run("sess-2", "run-B")
+    sched.top_up_tasks("run-A", target=2, max_tasks=2)
+    _start_executor("run-A", "agent-1")
+    _start_executor("run-A", "agent-2")
+    payload = {
+        "hook_event_name": "StopFailure",
+        "session_id": "sess-1",
+        "agent_id": "agent-2",
+        "agent_type": "evotrias-task-executor",
+        "error": "rate_limit",
+        "last_assistant_message": "Optional API error text",
+    }
+    for unrelated in [
+        {"agent_id": None, "agent_type": None},
+        {"agent_type": "evotrias-init-explorer"},
+        {"agent_id": "agent-3"},
+        {"session_id": "sess-2"},
+    ]:
+        hook_manager.dispatch("claude", "stop_failure", payload | unrelated)
+        assert _agents(sched.pool_snapshot("run-A").running) == {"task_001": "agent-1", "task_002": "agent-2"}
+
+    hook_manager.dispatch("claude", "stop_failure", payload)
+    snap = sched.pool_snapshot("run-A")
+    assert _agents(snap.running) == {"task_001": "agent-1"}
+    assert _reasons(snap.failed) == {"task_002": "claude_stop_failure:rate_limit"}
 
 
 def test_pre_tool_use_allows_task_executor_read_in_own_task_dir(tmp_env):

@@ -11,6 +11,7 @@ import pytest
 import yaml
 from jinja2 import UndefinedError
 
+from evotrias import cli
 from evotrias.enums_and_consts import MCP_SERVER_NAME, InstallMode
 from evotrias.setup.harness.claude import ClaudeHarness
 from evotrias.setup.harness.jiuwenswarm import JiuwenswarmHarness
@@ -449,6 +450,17 @@ def test_claude_config_files_equal_templates_in_empty_workspace(tmp_path):
 
     assert _json(tmp_path / ".claude/settings.json") == _template_json("claude/settings.json")
     assert _json(tmp_path / ".mcp.json") == _template_json("claude/mcp.json")
+
+
+def test_claude_setup_twice_registers_stop_failure_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(ClaudeHarness, "detect", lambda self: "2.1.226 (Claude Code)")
+    assert cli.main(["setup", "claude"]) == 0
+    assert cli.main(["setup", "claude"]) == 0
+
+    hooks = _json(tmp_path / ".claude/settings.json")["hooks"]
+    assert hooks["StopFailure"] == [
+        {"matcher": "*", "hooks": [{"type": "command", "command": "python -m evotrias.hooks claude stop_failure"}]}
+    ]
 
 
 def test_opencode_files_equal_templates_in_empty_workspace(tmp_path):
