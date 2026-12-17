@@ -138,40 +138,50 @@ def executor_bind_agent(payload: dict, result: dict, extra_data: Any) -> dict[st
     return result
 
 
-@hook_manager.register("claude", "subagent_stop", priority=0)
-def executor_report_complete(payload: dict, result: dict, extra_data: Any) -> dict[str, Any] | None:
-    agent_id = str(payload.get("agent_id") or "")
-    session_id = str(payload.get("session_id") or "")
-    agent_type = _resolve_agent_type(payload)
-
-    if agent_type != Agents.TASK_EXECUTOR:
-        return result
-
+def _settle_executor_task(session_id: str, agent_id: str, failure_reason: str) -> None:
     run_id = scheduler.lookup_run_by_session(session_id)
     if not run_id:
-        return result
+        return
 
     agent_info = scheduler.lookup_agent(run_id, agent_id)
     if agent_info is None:
         logger.error(f"scheduler hook: failed to find agent info run={run_id} agent={agent_id}")
-        return result
+        return
 
     if agent_info.agent_type != Agents.TASK_EXECUTOR:
-        return result
+        return
 
     task_id = agent_info.attrs.get("task_id")
     if not task_id:
         logger.error(f"scheduler hook: agent {agent_id} has no task_id in run {run_id}")
-        return result
+        return
 
     success = Attempts(run_id).successes.get(task_id)
     if success is not None:
         fitness = success.verification_result.get("fitness")
         scheduler.complete_task(run_id, task_id, fitness)
-        logger.info(f"scheduler hook: subagent_stop complete run={run_id} task={task_id} fitness={fitness!r}")
+        logger.info(f"scheduler hook: executor complete run={run_id} task={task_id} fitness={fitness!r}")
     else:
-        last_msg = str(payload.get("last_assistant_message") or "")
-        reason = last_msg[:200] if last_msg else "no successful attempt recorded and no assistant message"
-        scheduler.fail_task(run_id, task_id, reason)
-        logger.info(f"scheduler hook: subagent_stop fail run={run_id} task={task_id} reason={reason[:80]!r}")
+        scheduler.fail_task(run_id, task_id, failure_reason)
+        logger.info(f"scheduler hook: executor fail run={run_id} task={task_id} reason={failure_reason[:80]!r}")
+
+
+@hook_manager.register("claude", "subagent_stop", priority=0)
+def executor_report_complete(payload: dict, result: dict, extra_data: Any) -> dict[str, Any] | None:
+    if _resolve_agent_type(payload) != Agents.TASK_EXECUTOR:
+        return result
+
+    last_msg = str(payload.get("last_assistant_message") or "")
+    reason = last_msg[:200] if last_msg else "no successful attempt recorded and no assistant message"
+    _settle_executor_task(str(payload.get("session_id") or ""), str(payload.get("agent_id") or ""), reason)
+    return result
+
+
+@hook_manager.register("claude", "stop_failure", priority=0)
+def stop_failure(payload: dict, result: dict, extra_data: Any) -> dict[str, Any] | None:
+    if _resolve_agent_type(payload) != Agents.TASK_EXECUTOR:
+        return result
+
+    reason = f"claude_stop_failure:{payload.get('error')}"
+    _settle_executor_task(str(payload.get("session_id") or ""), str(payload.get("agent_id") or ""), reason)
     return result
