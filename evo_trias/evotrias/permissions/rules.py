@@ -22,10 +22,23 @@ from evotrias.utils.path_util import resolve_path
 class NoEvaluatorAccess(Handler):
     rule_name = "no_evaluator_access"
     _FORBIDDEN_FILES = ("evaluator.py",)
+    _FORBIDDEN_SEGMENTS = ("scripts/_eval/",)
 
     @staticmethod
     def filter(tool_type: Tools, tool_param: dict[str, Any], run_id: str, agent_info: AgentInfo) -> bool:
         return tool_type in (Tools.READ, Tools.GLOB, Tools.GREP)
+
+    @staticmethod
+    def _is_forbidden_target(raw: str) -> bool:
+        normalized = raw.replace("\\", "/").lower()
+        for forbidden in NoEvaluatorAccess._FORBIDDEN_FILES:
+            if normalized.endswith(forbidden) or forbidden in normalized:
+                return True
+        for segment in NoEvaluatorAccess._FORBIDDEN_SEGMENTS:
+            trimmed = segment.rstrip("/")
+            if segment in normalized or normalized.endswith(f"/{trimmed}") or normalized == trimmed:
+                return True
+        return False
 
     @staticmethod
     def check(
@@ -36,18 +49,19 @@ class NoEvaluatorAccess(Handler):
             targets = [str(tool_param.get("file_path", ""))]
         elif tool_type == Tools.GLOB:
             targets = [str(tool_param.get("path") or "")]
+            pattern = tool_param.get("pattern")
+            if pattern:
+                targets.append(str(pattern))
         elif tool_type == Tools.GREP:
             targets = [str(tool_param.get("path") or "")]
             g = tool_param.get("glob")
             if g:
                 targets.append(str(g))
         for t in targets:
-            low = t.lower()
-            for forbidden in NoEvaluatorAccess._FORBIDDEN_FILES:
-                if low.endswith(forbidden) or forbidden in low:
-                    return Decisions.DENY, (
-                        f"Access to evaluator script {t!r} denied: task-executors must NOT read the evaluator script."
-                    )
+            if NoEvaluatorAccess._is_forbidden_target(t):
+                return Decisions.DENY, (
+                    f"Access to evaluator resource {t!r} denied: task-executors must NOT read evaluator scripts or private evaluator assets."
+                )
         return Decisions.BYPASS, "No forbidden evaluator script access detected."
 
 

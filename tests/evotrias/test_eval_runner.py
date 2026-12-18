@@ -1,0 +1,280 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+"""Unit tests for ``evotrias.eval_runner``."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+from evotrias.eval_runner import DEADLINE_ENV_VAR, BaseEvaluator, EvalResult, run_python_candidate
+
+
+class _SimpleEval(BaseEvaluator):
+    description = "Simple test evaluator"
+
+    def evaluate(self, artifact_ref: str) -> EvalResult:
+        print("noisy debug line inside evaluate")
+        value = run_python_candidate(artifact_ref, entrypoint="solve", timeout=10)
+        return EvalResult.ok(
+            fitness=float(value),
+            metrics={"raw": value, "nan_metric": float("nan"), "inf_metric": float("inf")},
+        )
+
+
+class _ExtraArgsEval(BaseEvaluator):
+    def add_extra_args(self, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--problem-id", required=True)
+        parser.add_argument("--scale", type=float, default=1.0)
+
+    def evaluate(self, artifact_ref: str) -> EvalResult:
+        value = run_python_candidate(artifact_ref, entrypoint="solve", timeout=10)
+        return EvalResult.ok(
+            fitness=float(value) * self.extra_args.scale,
+            metrics={"scaled": float(value) * self.extra_args.scale},
+            misc={"problem_id": self.extra_args.problem_id},
+        )
+
+
+class _ConflictingArgsEval(BaseEvaluator):
+    def add_extra_args(self, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--out", default="nope")
+
+    def evaluate(self, artifact_ref: str) -> EvalResult:
+        return EvalResult.ok(1.0)
+
+
+class _CrashingEval(BaseEvaluator):
+    def evaluate(self, artifact_ref: str) -> EvalResult:
+        raise RuntimeError("boom in evaluator")
+
+
+class _BadReturnEval(BaseEvaluator):
+    def evaluate(self, artifact_ref: str) -> EvalResult:  # type: ignore[return-value]
+        return {"fitness": 1.0}  # type: ignore[return-value]
+
+
+class _ProfileEval(BaseEvaluator):
+    def evaluate(self, artifact_ref: str) -> EvalResult:
+        return EvalResult.ok(2.5, metrics={"score": 2.5}, profile={"track": "algo"})
+
+
+def _write_candidate(path: Path, body: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def test_eval_result_rejects_non_finite_or_bool_fitness():
+    with pytest.raises(ValueError):
+        EvalResult.ok(float("nan"))
+    with pytest.raises(ValueError):
+        EvalResult.ok(float("inf"))
+    with pytest.raises(ValueError):
+        EvalResult.ok(True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        EvalResult.ok("not-a-number")  # type: ignore[arg-type]
+
+
+def test_success_contract_stdout_isolation_and_nan_cleaning(tmp_path: Path, capsys):
+    candidate = _write_candidate(
+        tmp_path / "solution.py",
+        'def solve():\n    print("candidate noisy stdout")\n    return 3.5\n',
+    )
+    out = tmp_path / "nested" / "eval_result.json"
+
+    exit_code = _SimpleEval().execute(
+        ["--run-id", "run_1", "--task-id", "task_001", "--artifact-ref", str(candidate), "--out", str(out)]
+    )
+
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert captured.out.strip() == str(out)
+    assert "candidate noisy stdout" in captured.err
+    assert "noisy debug line inside evaluate" in captured.err
+
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["status"] == "success"
+    assert payload["artifact_ref"] == str(candidate)
+    assert payload["fitness"] == pytest.approx(3.5)
+    assert payload["metrics"]["validity"] == 1.0
+    assert payload["metrics"]["eval_time"] >= 0.0
+    assert payload["metrics"]["raw"] == pytest.approx(3.5)
+    assert payload["metrics"]["nan_metric"] is None
+    assert payload["metrics"]["inf_metric"] is None
+    assert "profile" not in payload
+    assert payload["misc"]["run_id"] == "run_1"
+    assert payload["misc"]["task_id"] == "task_001"
+    assert payload["misc"]["timestamp"].endswith("Z")
+
+
+def test_optional_profile_is_emitted_only_when_requested(tmp_path: Path):
+    candidate = _write_candidate(tmp_path / "solution.py", "def solve():\n    return 1\n")
+    out = tmp_path / "eval_result.json"
+
+    exit_code = _ProfileEval().execute(
+        ["--run-id", "r", "--task-id", "t", "--artifact-ref", str(candidate), "--out", str(out)]
+    )
+
+    assert exit_code == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["profile"] == {"track": "algo"}
+
+
+def test_missing_artifact_writes_failure_json_and_exits_one(tmp_path: Path, capsys):
+    missing = tmp_path / "does_not_exist.py"
+    out = tmp_path / "eval_result.json"
+
+    exit_code = _SimpleEval().execute(
+        ["--run-id", "run_1", "--task-id", "task_002", "--artifact-ref", str(missing), "--out", str(out)]
+    )
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert "Artifact not found" in captured.out
+
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["status"] == "failure"
+    assert payload["fitness"] is None
+    assert payload["metrics"]["validity"] == 0.0
+    assert "Artifact not found" in payload["misc"]["error"]
+
+
+def test_unhandled_exception_writes_failure_json_with_traceback(tmp_path: Path, capsys):
+    candidate = _write_candidate(tmp_path / "solution.py", "def solve():\n    return 1\n")
+    out = tmp_path / "eval_result.json"
+
+    exit_code = _CrashingEval().execute(
+        ["--run-id", "run_1", "--task-id", "task_003", "--artifact-ref", str(candidate), "--out", str(out)]
+    )
+
+    assert exit_code == 1
+    assert "boom in evaluator" in capsys.readouterr().out
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["status"] == "failure"
+    assert payload["fitness"] is None
+    assert payload["misc"]["error"] == "boom in evaluator"
+    assert "RuntimeError: boom in evaluator" in payload["misc"]["traceback"]
+
+
+def test_candidate_exception_keeps_error_single_line_and_preserves_candidate_traceback(tmp_path: Path, capsys):
+    candidate = _write_candidate(
+        tmp_path / "broken.py",
+        'def solve():\n    raise ValueError("bad candidate state")\n',
+    )
+    out = tmp_path / "eval_result.json"
+
+    exit_code = _SimpleEval().execute(
+        ["--run-id", "run_1", "--task-id", "task_004", "--artifact-ref", str(candidate), "--out", str(out)]
+    )
+
+    assert exit_code == 1
+    assert capsys.readouterr().out.strip() == "bad candidate state"
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["status"] == "failure"
+    assert payload["fitness"] is None
+    assert payload["misc"]["error"] == "bad candidate state"
+    assert "\n" not in payload["misc"]["error"]
+    assert "ValueError: bad candidate state" in payload["misc"]["traceback"]
+
+
+def test_non_eval_result_return_is_converted_to_failure(tmp_path: Path):
+    candidate = _write_candidate(tmp_path / "solution.py", "x = 1\n")
+    out = tmp_path / "eval_result.json"
+
+    exit_code = _BadReturnEval().execute(
+        ["--run-id", "r", "--task-id", "t", "--artifact-ref", str(candidate), "--out", str(out)]
+    )
+
+    assert exit_code == 1
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["status"] == "failure"
+    assert payload["fitness"] is None
+    assert "EvalResult" in payload["misc"]["error"]
+
+
+def test_extra_args_and_reserved_flag_collision(tmp_path: Path):
+    candidate = _write_candidate(tmp_path / "solution.py", "def solve():\n    return 4.0\n")
+    out = tmp_path / "eval_result.json"
+
+    exit_code = _ExtraArgsEval().execute(
+        [
+            "--run-id",
+            "r",
+            "--task-id",
+            "t",
+            "--artifact-ref",
+            str(candidate),
+            "--out",
+            str(out),
+            "--problem-id",
+            "101",
+            "--scale",
+            "2.5",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["fitness"] == pytest.approx(10.0)
+    assert payload["misc"]["problem_id"] == "101"
+
+    with pytest.raises(ValueError, match="conflicts with standard evaluator args"):
+        _ConflictingArgsEval().execute(
+            ["--run-id", "r", "--task-id", "t", "--artifact-ref", str(candidate), "--out", str(out)]
+        )
+
+
+def test_standard_four_args_are_all_required(tmp_path: Path):
+    candidate = _write_candidate(tmp_path / "solution.py", "def solve():\n    return 1\n")
+    with pytest.raises(SystemExit) as exc:
+        _SimpleEval().execute(["--run-id", "r", "--task-id", "t", "--artifact-ref", str(candidate)])
+    assert exc.value.code == 2
+
+
+def test_run_python_candidate_enforces_hard_subprocess_timeout(tmp_path: Path):
+    candidate = _write_candidate(
+        tmp_path / "infinite.py",
+        "import time\ndef solve():\n    while True:\n        time.sleep(0.2)\n",
+    )
+    started = time.perf_counter()
+    with pytest.raises(TimeoutError, match="timed out"):
+        run_python_candidate(candidate, entrypoint="solve", timeout=1.0)
+    elapsed = time.perf_counter() - started
+    assert elapsed < 5.0
+
+
+def test_run_python_candidate_passes_args_extra_sys_paths_and_deadline_env(tmp_path: Path):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "helper_mod.py").write_text("OFFSET = 7\n", encoding="utf-8")
+    candidate = _write_candidate(
+        tmp_path / "Users" / "unicode_dir" / "solution.py",
+        (
+            "import os\n"
+            "import helper_mod\n"
+            f"def solve(x, mult=1):\n"
+            f"    deadline = float(os.environ[{DEADLINE_ENV_VAR!r}])\n"
+            "    return (x + helper_mod.OFFSET) * mult, deadline\n"
+        ),
+    )
+
+    before = time.time()
+    val, deadline = run_python_candidate(
+        candidate,
+        entrypoint="solve",
+        timeout=30.0,
+        args=(3,),
+        kwargs={"mult": 2},
+        extra_sys_paths=[assets],
+        deadline_margin=2.0,
+    )
+    assert val == 20
+    assert math.isfinite(deadline)
+    assert before + 20.0 <= deadline <= before + 35.0
+    assert DEADLINE_ENV_VAR not in os.environ
