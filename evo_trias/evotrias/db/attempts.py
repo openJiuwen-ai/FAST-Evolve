@@ -28,7 +28,7 @@ class AttemptRecord:
     run_id: str
     task_id: str
     subagent_id: str
-    artifact_ref: str
+    artifact_ref: Any
     parent_id: str | None
     inspiration_ids: list[str]
     generation: int | None

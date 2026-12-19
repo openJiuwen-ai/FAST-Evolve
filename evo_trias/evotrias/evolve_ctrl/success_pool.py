@@ -37,7 +37,7 @@ class SuccessRecord:
     parent_id: str | None = None
     generation: int = 0
     selection_count: int = 0
-    artifact_ref: str = ""
+    artifact_ref: Any = ""
     sketch: str = ""
     profile: dict[str, Any] = field(default_factory=dict)
     metrics: dict[str, Any] = field(default_factory=dict)
