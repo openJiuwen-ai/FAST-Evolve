@@ -8,6 +8,7 @@ contract checks run automatically for every benchmark that has migrated onto
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
 import subprocess
@@ -28,6 +29,29 @@ SKIP_INITIAL_SMOKE: set[str] = {
     "frontier-cs-algo",
     "kernelbench-layernorm",
     "llm-sql",
+}
+
+# Optional third-party Python packages required by specific benchmarks' initial_program
+# smoke runs (evotrias itself does not install scientific/ML packages by default).
+REQUIRED_SMOKE_MODULES: dict[str, tuple[str, ...]] = {
+    "circle-packing": ("numpy",),
+    "circle-packing-rect": ("numpy",),
+    "erdos-min-overlap": ("numpy",),
+    "first-autocorr-ineq": ("numpy",),
+    "heilbronn-convex-13": ("numpy",),
+    "heilbronn-convex-14": ("numpy",),
+    "heilbronn-triangle": ("numpy",),
+    "hexagon-packing-11": ("numpy",),
+    "hexagon-packing-12": ("numpy",),
+    "matmul": ("numpy",),
+    "minimizing-max-min-dist-2": ("numpy",),
+    "minimizing-max-min-dist-3": ("numpy",),
+    "prism": ("numpy",),
+    "second-autocorr-ineq": ("numpy",),
+    "signal-processing": ("numpy", "scipy"),
+    "sums-diffs-finite-sets": ("numpy",),
+    "third-autocorr-ineq": ("numpy",),
+    "uncertainty-ineq": ("numpy",),
 }
 
 # Extra CLI args required by specific suite benchmarks during missing-artifact tests.
@@ -121,6 +145,12 @@ def test_migrated_evaluator_initial_program_smoke(skill_dir: Path, tmp_path: Pat
     initial = skill_dir / "initial_program.py"
     if not initial.is_file():
         pytest.skip(f"{skill_dir.name} has no initial_program.py")
+
+    missing_modules = [
+        mod for mod in REQUIRED_SMOKE_MODULES.get(skill_dir.name, ()) if importlib.util.find_spec(mod) is None
+    ]
+    if missing_modules:
+        pytest.skip(f"{skill_dir.name} smoke test requires optional package(s): {', '.join(missing_modules)}")
 
     evaluator = skill_dir / "scripts" / "evaluator.py"
     out = tmp_path / "eval_result.json"
