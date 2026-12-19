@@ -134,3 +134,18 @@ def running_count(run_id: str) -> int:
 
 def pool_snapshot(run_id: str) -> TaskPool:
     return TaskPool(run_id)
+
+
+def is_finished(pool: TaskPool, task_id: str) -> bool:
+    """Return True when ``task_id`` is in ``completed`` or ``failed``."""
+    return task_id in pool.completed or task_id in pool.failed
+
+
+def register_sdk_task(run_id: str, task_id: str) -> None:
+    """Register an SDK caller-scheduled task directly into ``running`` so the state machine tracks it."""
+    snapshot = TaskPool(run_id)
+    if task_id in snapshot.running or is_finished(snapshot, task_id):
+        return
+    with TaskPool(run_id) as pool:
+        if task_id not in pool.running and not is_finished(pool, task_id):
+            pool.running[task_id] = TaskAssigned(agent_id="sdk")
