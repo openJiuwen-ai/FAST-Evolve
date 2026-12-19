@@ -50,7 +50,7 @@ def get_best_schedule(workload, num_seqs):
 
 and the public `get_random_costs()` driver, which returns
 `(makespan, [schedule_1, schedule_2, schedule_3])`. `initial_program.py` is the
-initial reference program; `txn_simulator.py` and `workloads.py` are supporting
+initial reference program; `assets/txn_simulator.py` and `assets/workloads.py` are supporting
 benchmark modules and are not candidate artifacts.
 
 ## Task definition and search guidance

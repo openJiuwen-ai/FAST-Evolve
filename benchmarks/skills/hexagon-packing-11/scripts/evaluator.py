@@ -1,27 +1,15 @@
-﻿# ===--------------------------------------------------------------------------------------===#
-#
-# This file implements the evaluator for problem of packing unit regular hexagons inside
-# a regular hexagon, with 11 unit hexagons.
-#
-# ===--------------------------------------------------------------------------------------===#
-#
-# Some of the code in this file is adapted from:
-#
-# google-deepmind/alphaevolve_results:
-# Licensed under the Apache License v2.0.
-#
-# ===--------------------------------------------------------------------------------------===#
+﻿#!/usr/bin/env python
+"""Hexagon Packing (11 unit hexagons) Evaluator - Standardized EvoTrias benchmark evaluator."""
+
+from __future__ import annotations
 
 import math
-import os
-import sys
-import time
-from importlib import __import__
 
-import numpy as np
+from evotrias.eval_runner import BaseEvaluator, EvalResult, run_python_candidate
 
 N_HEX = 11
 BENCHMARK = 1 / 3.930092
+EVAL_TIMEOUT_SECONDS = 600
 
 
 def hexagon_vertices(
@@ -30,15 +18,7 @@ def hexagon_vertices(
     side_length: float,
     angle_degrees: float,
 ) -> list[tuple[float, float]]:
-    """Generates the vertices of a regular hexagon.
-    Args:
-    center_x: x-coordinate of the center.
-    center_y: y-coordinate of the center.
-    side_length: Length of each side.
-    angle_degrees: Rotation angle in degrees (clockwise from horizontal).
-    Returns:
-    A list of tuples, where each tuple (x, y) represents the vertex location.
-    """
+    """Generate the vertices of a regular hexagon."""
     vertices = []
     angle_radians = math.radians(angle_degrees)
     for i in range(6):
@@ -50,19 +30,19 @@ def hexagon_vertices(
 
 
 def normalize_vector(v: tuple[float, float]) -> tuple[float, float]:
-    """Normalizes a 2D vector."""
+    """Normalize a 2D vector."""
     magnitude = math.sqrt(v[0] ** 2 + v[1] ** 2)
     return (v[0] / magnitude, v[1] / magnitude) if magnitude != 0 else (0.0, 0.0)
 
 
 def get_normals(vertices: list[tuple[float, float]]) -> list[tuple[float, float]]:
-    """Gets the outward normals of a polygon's edges."""
+    """Get the outward normals of a polygon's edges."""
     normals = []
     for i in range(len(vertices)):
         p1 = vertices[i]
-        p2 = vertices[(i + 1) % len(vertices)]  # Wrap around to the first vertex.
+        p2 = vertices[(i + 1) % len(vertices)]
         edge = (p2[0] - p1[0], p2[1] - p1[1])
-        normal = normalize_vector((-edge[1], edge[0]))  # Rotate edge by 90 degrees.
+        normal = normalize_vector((-edge[1], edge[0]))
         normals.append(normal)
     return normals
 
@@ -71,18 +51,18 @@ def project_polygon(
     vertices: list[tuple[float, float]],
     axis: tuple[float, float],
 ) -> tuple[float, float]:
-    """Projects a polygon onto an axis and returns the min/max values."""
+    """Project a polygon onto an axis and return the min/max values."""
     min_proj = float("inf")
     max_proj = float("-inf")
     for vertex in vertices:
-        projection = vertex[0] * axis[0] + vertex[1] * axis[1]  # Dot product.
+        projection = vertex[0] * axis[0] + vertex[1] * axis[1]
         min_proj = min(min_proj, projection)
         max_proj = max(max_proj, projection)
     return min_proj, max_proj
 
 
 def overlap_1d(min1: float, max1: float, min2: float, max2: float, tol: float = 1e-6) -> bool:
-    """Determines whether two 1D intervals overlap, allowing for numerical tolerance."""
+    """Determine whether two 1D intervals overlap, allowing for numerical tolerance."""
     return max1 >= min2 - tol and max2 >= min1 - tol
 
 
@@ -91,16 +71,14 @@ def polygons_intersect(
     vertices2: list[tuple[float, float]],
     tol: float = 1e-6,
 ) -> bool:
-    """Determines if two polygons intersect using the Separating Axis Theorem."""
-    normals1 = get_normals(vertices1)
-    normals2 = get_normals(vertices2)
-    axes = normals1 + normals2
+    """Determine if two polygons intersect using the Separating Axis Theorem."""
+    axes = get_normals(vertices1) + get_normals(vertices2)
     for axis in axes:
         min1, max1 = project_polygon(vertices1, axis)
         min2, max2 = project_polygon(vertices2, axis)
         if not overlap_1d(min1, max1, min2, max2, tol):
-            return False  # Separating axis found, polygons are disjoint.
-    return True  # No separating axis found, polygons intersect.
+            return False
+    return True
 
 
 def hexagons_are_disjoint(
@@ -108,10 +86,8 @@ def hexagons_are_disjoint(
     hex2_params: tuple[float, float, float, float],
     tol: float = 1e-6,
 ) -> bool:
-    """Determines if two hexagons are disjoint given their parameters."""
-    hex1_vertices = hexagon_vertices(*hex1_params)
-    hex2_vertices = hexagon_vertices(*hex2_params)
-    return not polygons_intersect(hex1_vertices, hex2_vertices, tol)
+    """Determine if two hexagons are disjoint given their parameters."""
+    return not polygons_intersect(hexagon_vertices(*hex1_params), hexagon_vertices(*hex2_params), tol)
 
 
 def is_inside_hexagon(
@@ -119,7 +95,7 @@ def is_inside_hexagon(
     hex_params: tuple[float, float, float, float],
     tol: float = 1e-6,
 ) -> bool:
-    """Checks if a point is inside a hexagon (given its parameters)."""
+    """Check if a point is inside a hexagon."""
     hex_vertices = hexagon_vertices(*hex_params)
     for i in range(len(hex_vertices)):
         p1 = hex_vertices[i]
@@ -127,7 +103,7 @@ def is_inside_hexagon(
         edge_vector = (p2[0] - p1[0], p2[1] - p1[1])
         point_vector = (point[0] - p1[0], point[1] - p1[1])
         cross_product = edge_vector[0] * point_vector[1] - edge_vector[1] * point_vector[0]
-        if cross_product < -tol:  # Allow small numerical errors
+        if cross_product < -tol:
             return False
     return True
 
@@ -137,171 +113,74 @@ def all_hexagons_contained(
     outer_hex_params: tuple[float, float, float, float],
     tol: float = 1e-6,
 ) -> bool:
-    """Checks if all inner hexagons are contained within the outer hexagon."""
+    """Check if all inner hexagons are contained within the outer hexagon."""
     for inner_hex_params in inner_hex_params_list:
-        inner_hex_vertices = hexagon_vertices(*inner_hex_params)
-        for vertex in inner_hex_vertices:
+        for vertex in hexagon_vertices(*inner_hex_params):
             if not is_inside_hexagon(vertex, outer_hex_params, tol):
                 return False
     return True
 
 
 def verify_construction(
-    inner_hex_data: tuple[float, float, float],
-    outer_hex_center: tuple[float, float],
+    inner_hex_data,
+    outer_hex_center,
     outer_hex_side_length: float,
     outer_hex_angle_degrees: float,
     tol: float = 1e-6,
-):
-    """Verifies the hexagon packing construction with a rotated outer hexagon.
-    Args:
-    inner_hex_data: List of (x, y, angle_degrees) tuples for inner hexagons.
-    outer_hex_center: (x, y) tuple for the outer hexagon center.
-    outer_hex_side_length: Side length of the outer hexagon.
-    outer_hex_angle_degrees: Rotation angle of the outer hexagon in degrees.
-    tol: Numerical tolerance for geometric checks (default: 1e-6).
-    Raises:
-    AssertionError if the construction is not valid.
-    """
-    inner_hex_params_list = [
-        (x, y, 1, angle) for x, y, angle in inner_hex_data
-    ]  # Sets the side length to 1.
+) -> None:
+    """Verify the hexagon packing construction with a rotated outer hexagon."""
+    inner_hex_params_list = [(float(x), float(y), 1.0, float(angle)) for x, y, angle in inner_hex_data]
     outer_hex_params = (
-        outer_hex_center[0],
-        outer_hex_center[1],
-        outer_hex_side_length,
-        outer_hex_angle_degrees,
+        float(outer_hex_center[0]),
+        float(outer_hex_center[1]),
+        float(outer_hex_side_length),
+        float(outer_hex_angle_degrees),
     )
-    # Disjointness check.
     for i in range(len(inner_hex_params_list)):
         for j in range(i + 1, len(inner_hex_params_list)):
             if not hexagons_are_disjoint(inner_hex_params_list[i], inner_hex_params_list[j], tol):
-                raise AssertionError(f"Hexagons {i+1} and {j+1} intersect!")
-    # Containment check.
+                raise AssertionError(f"Hexagons {i + 1} and {j + 1} intersect!")
     if not all_hexagons_contained(inner_hex_params_list, outer_hex_params, tol):
         raise AssertionError("Not all inner hexagons are contained in the outer hexagon!")
-    print("Construction is valid.")
 
 
-def evaluate(program_path: str):
-    try:
-        abs_program_path = os.path.abspath(program_path)
-        program_dir = os.path.dirname(abs_program_path)
-        module_name = os.path.splitext(os.path.basename(program_path))[0]
+class HexagonPacking11Evaluator(BaseEvaluator):
+    description = "Hexagon Packing 11 Evaluator"
 
-        try:
-            sys.path.insert(0, program_dir)
-            program = __import__(module_name)
-            start_time = time.time()
-            inner_hex_data, outer_hex_data, outer_hex_side_length = program.hexagon_packing_11()
-            end_time = time.time()
-            eval_time = end_time - start_time
-        except Exception as err:
-            raise err
-        finally:
-            if program_dir in sys.path:
-                sys.path.remove(program_dir)
+    def evaluate(self, artifact_ref: str) -> EvalResult:
+        import numpy as np
 
-        if not isinstance(inner_hex_data, np.ndarray):
-            inner_hex_data = np.array(inner_hex_data)
-        if not isinstance(outer_hex_data, np.ndarray):
-            outer_hex_data = np.array(outer_hex_data)
+        inner_raw, outer_raw, outer_hex_side_length = run_python_candidate(
+            artifact_ref,
+            entrypoint="hexagon_packing_11",
+            timeout=EVAL_TIMEOUT_SECONDS,
+        )
+        inner_hex_data = np.asarray(inner_raw, dtype=float)
+        outer_hex_data = np.asarray(outer_raw, dtype=float)
+        outer_side = float(outer_hex_side_length)
 
         if inner_hex_data.shape != (N_HEX, 3):
-            raise ValueError(
-                f"Invalid shapes: inner_hex_data = {inner_hex_data.shape}, expected {(N_HEX,3)}"
+            return EvalResult.fail(
+                f"Invalid shapes: inner_hex_data = {inner_hex_data.shape}, expected {(N_HEX, 3)}"
             )
-
         if outer_hex_data.shape != (3,):
-            raise ValueError(
+            return EvalResult.fail(
                 f"Invalid shapes: outer_hex_data = {outer_hex_data.shape}, expected {(3,)}"
             )
+        if not (np.isfinite(inner_hex_data).all() and np.isfinite(outer_hex_data).all() and math.isfinite(outer_side)):
+            return EvalResult.fail("Construction contains NaN or Inf values")
+        if outer_side <= 0:
+            return EvalResult.fail(f"outer_hex_side_length must be positive, got {outer_side}")
 
-        outer_hex_center = outer_hex_data[:2]
-        outer_hex_angle_degrees = outer_hex_data[-1]
-        verify_construction(
-            inner_hex_data, outer_hex_center, outer_hex_side_length, outer_hex_angle_degrees
+        verify_construction(inner_hex_data, outer_hex_data[:2], outer_side, float(outer_hex_data[-1]))
+
+        inv_outer_hex_side_length = float(1.0 / outer_side)
+        score = float(inv_outer_hex_side_length / BENCHMARK)
+        return EvalResult.ok(
+            fitness=score,
+            metrics={"inv_outer_hex_side_length": inv_outer_hex_side_length},
         )
-
-        inv_outer_hex_side_length = float(1 / outer_hex_side_length)
-
-        return {
-            "inv_outer_hex_side_length": inv_outer_hex_side_length,
-            "combined_score": float(inv_outer_hex_side_length / BENCHMARK),
-            "eval_time": float(eval_time),
-        }
-    except Exception as e:
-        return {"combined_score": 0.0, "error": str(e)}
-# =============================================================================
-# Standalone EvoTrias CLI
-# =============================================================================
-
-import argparse
-import json
-
-
-def _is_successful(result):
-    return not result.get("error") and not result.get("traceback")
-
-
-def _format_result(result, artifact_ref):
-    metric_keys = [
-        key for key, value in result.items()
-        if key != "combined_score" and isinstance(value, (int, float)) and not isinstance(value, bool)
-    ]
-    exclude_keys = set(metric_keys) | {"combined_score"}
-    return {
-        "status": "success" if _is_successful(result) else "failure",
-        "artifact_ref": artifact_ref,
-        "fitness": result.get("combined_score", 0.0),
-        "metrics": {key: result[key] for key in metric_keys},
-        "misc": {key: result[key] for key in result if key not in exclude_keys},
-    }
-
-
-def _main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--run-id", required=True)
-    parser.add_argument("--task-id", required=True)
-    parser.add_argument("--subagent-id", default="")
-    parser.add_argument("--artifact-ref", required=True)
-    parser.add_argument("--mode", default="full")
-    parser.add_argument("--timeout", type=int, default=600)
-    parser.add_argument("--out", help="Output JSON file path")
-    args = parser.parse_args()
-
-    if not os.path.exists(args.artifact_ref):
-        print(f"Program file not found: {args.artifact_ref}")
-        sys.exit(1)
-
-    real_stdout = sys.stdout
-    sys.stdout = sys.stderr
-    try:
-        result = evaluate(args.artifact_ref)
-    finally:
-        sys.stdout = real_stdout
-    result.update({
-        "run_id": args.run_id,
-        "task_id": args.task_id,
-        "subagent_id": args.subagent_id,
-        "mode": args.mode,
-        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-    })
-
-    output_path = args.out or os.path.join(os.path.dirname(args.artifact_ref), "eval_result.json")
-    output_dir = os.path.dirname(output_path)
-    if output_dir:
-        os.makedirs(output_dir, exist_ok=True)
-    with open(output_path, "w", encoding="utf-8") as handle:
-        json.dump(_format_result(result, args.artifact_ref), handle, indent=2, ensure_ascii=False)
-
-    if _is_successful(result):
-        print(output_path)
-        sys.exit(0)
-    print(result.get("error") or result.get("traceback") or "Unknown error")
-    sys.exit(1)
 
 
 if __name__ == "__main__":
-    _main()
-
+    HexagonPacking11Evaluator().run()

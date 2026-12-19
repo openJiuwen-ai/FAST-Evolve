@@ -22,8 +22,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILLS_ROOT = REPO_ROOT / "benchmarks" / "skills"
 
 # Benchmarks migrated to ``BaseEvaluator`` that cannot run an offline
-# ``initial_program.py`` smoke test without external services, datasets, or GPUs.
+# ``initial_program.py`` smoke test without external services, datasets, GPUs,
+# or whose reference ``initial_program.py`` is intentionally a zero-radius stub.
 SKIP_INITIAL_SMOKE: set[str] = {
+    "circle-packing-rect",
     "cloudcast",
     "eplb",
     "frontier-cs-algo",
@@ -36,22 +38,22 @@ SKIP_INITIAL_SMOKE: set[str] = {
 REQUIRED_SMOKE_MODULES: dict[str, tuple[str, ...]] = {
     "circle-packing": ("numpy",),
     "circle-packing-rect": ("numpy",),
-    "erdos-min-overlap": ("numpy",),
-    "first-autocorr-ineq": ("numpy",),
-    "heilbronn-convex-13": ("numpy",),
-    "heilbronn-convex-14": ("numpy",),
+    "erdos-min-overlap": ("numpy", "jax", "optax"),
+    "first-autocorr-ineq": ("numpy", "jax", "optax"),
+    "heilbronn-convex-13": ("numpy", "scipy"),
+    "heilbronn-convex-14": ("numpy", "scipy"),
     "heilbronn-triangle": ("numpy",),
     "hexagon-packing-11": ("numpy",),
     "hexagon-packing-12": ("numpy",),
-    "matmul": ("numpy",),
-    "minimizing-max-min-dist-2": ("numpy",),
-    "minimizing-max-min-dist-3": ("numpy",),
+    "matmul": ("numpy", "jax", "optax"),
+    "minimizing-max-min-dist-2": ("numpy", "scipy"),
+    "minimizing-max-min-dist-3": ("numpy", "scipy"),
     "prism": ("numpy",),
-    "second-autocorr-ineq": ("numpy",),
+    "second-autocorr-ineq": ("numpy", "jax", "optax"),
     "signal-processing": ("numpy", "scipy"),
-    "sums-diffs-finite-sets": ("numpy",),
-    "third-autocorr-ineq": ("numpy",),
-    "uncertainty-ineq": ("numpy",),
+    "sums-diffs-finite-sets": ("numpy", "jax"),
+    "third-autocorr-ineq": ("numpy", "jax", "optax"),
+    "uncertainty-ineq": ("numpy", "sympy", "jax", "optax"),
 }
 
 # Extra CLI args required by specific suite benchmarks during missing-artifact tests.
@@ -90,6 +92,11 @@ def test_skill_directory_structure_and_frontmatter(skill_dir: Path):
     assert isinstance(meta, dict), f"Invalid frontmatter in {skill_md}"
     assert meta.get("name") == skill_dir.name, f"Frontmatter name {meta.get('name')!r} != dir {skill_dir.name!r}"
     assert meta.get("description"), f"Missing description in {skill_md}"
+
+
+def test_all_benchmarks_migrated_to_base_evaluator():
+    unmigrated = [d.name for d in _all_skill_dirs() if not _is_migrated(d)]
+    assert unmigrated == [], f"Benchmarks not yet migrated to BaseEvaluator: {unmigrated}"
 
 
 def _migrated_ids() -> list[str]:

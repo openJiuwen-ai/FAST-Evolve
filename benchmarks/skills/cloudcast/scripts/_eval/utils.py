@@ -48,14 +48,14 @@ def make_nx_graph(cost_path=None, throughput_path=None, num_vms=1):
     """
     if cost_path is None:
         # Keep benchmark data relative to the skill root, not the evaluator
-        # implementation directory.
-        benchmark_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        # implementation directory (scripts/_eval/utils.py -> skill root is 3 levels up).
+        benchmark_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         cost = pd.read_csv(os.path.join(benchmark_dir, "profiles/cost.csv"))
     else:
         cost = pd.read_csv(cost_path)
 
     if throughput_path is None:
-        benchmark_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        benchmark_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         throughput = pd.read_csv(os.path.join(benchmark_dir, "profiles/throughput.csv"))
     else:
         throughput = pd.read_csv(throughput_path)

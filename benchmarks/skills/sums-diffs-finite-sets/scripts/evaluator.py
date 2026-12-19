@@ -1,167 +1,67 @@
 #!/usr/bin/env python
-"""
-Sums and Differences of Finite Sets Evaluator
+"""Sums and Differences of Finite Sets Evaluator - Standardized EvoTrias benchmark evaluator."""
 
-Usage:
-    python evaluator.py --run-id <run_id> --task-id <task_id> --artifact-ref <artifact_ref>
+from __future__ import annotations
 
-Output:
-    - Success: prints result file path, exit code 0
-    - Failure: prints error message, exit code 1
-"""
-
-import argparse
-import json
-import os
-import sys
-import time
-import traceback
-from typing import Any
-
-import numpy as np
+from evotrias.eval_runner import BaseEvaluator, EvalResult, run_python_candidate
 
 BENCHMARK = 1.158417281556896
-TIMEOUT_SECONDS = 600
+EVAL_TIMEOUT_SECONDS = 600
 
 
-def validate_sums_diffs(u_set, c6_bound):
-    """Validate the C6 solution. Returns True if valid, False otherwise."""
-    if np.isnan(u_set).any() or np.isnan(c6_bound):
+def validate_sums_diffs(u_set, c6_bound: float) -> bool:
+    """Validate the C6 solution."""
+    import numpy as np
+
+    if not np.isfinite(u_set).all() or not np.isfinite(c6_bound):
         return False
-    if not isinstance(u_set, np.ndarray) or u_set.ndim != 1:
+    if not isinstance(u_set, np.ndarray) or u_set.ndim != 1 or len(u_set) == 0:
         return False
-    if 0 not in u_set:
-        return False
-    if np.any(u_set < 0):
+    if 0 not in u_set or np.any(u_set < 0):
         return False
     u_plus_u = np.unique(u_set[:, None] + u_set[None, :])
     u_minus_u = np.unique(u_set[:, None] - u_set[None, :])
-    size_U_plus_U = len(u_plus_u)
-    size_U_minus_U = len(u_minus_u)
-    max_U = np.max(u_set)
-    ratio = size_U_minus_U / size_U_plus_U
-    log_ratio = np.log(ratio)
-    log_denom = np.log(2 * max_U + 1)
-    computed_c6 = 1 + log_ratio / log_denom
-    if not np.isclose(computed_c6, c6_bound):
+    size_u_plus_u = len(u_plus_u)
+    size_u_minus_u = len(u_minus_u)
+    max_u = int(np.max(u_set))
+    if max_u <= 0 or size_u_plus_u <= 0 or size_u_minus_u <= 0:
         return False
-    return True
+    ratio = size_u_minus_u / size_u_plus_u
+    computed_c6 = 1.0 + np.log(ratio) / np.log(2 * max_u + 1)
+    return bool(np.isclose(computed_c6, c6_bound))
 
 
-def run_program(program_path: str):
-    """Run the program and return results."""
-    import importlib.util
+class SumsDiffsFiniteSetsEvaluator(BaseEvaluator):
+    description = "Sums and Differences of Finite Sets Evaluator"
 
-    spec = importlib.util.spec_from_file_location("program", program_path)
-    program = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(program)
+    def evaluate(self, artifact_ref: str) -> EvalResult:
+        import numpy as np
 
-    u_set, c6_bound = program.run()
-    return u_set, c6_bound
+        u_set_raw, c6_bound_raw = run_python_candidate(
+            artifact_ref,
+            entrypoint="run",
+            timeout=EVAL_TIMEOUT_SECONDS,
+        )
+        u_set = np.asarray(u_set_raw, dtype=int)
+        c6_bound = float(c6_bound_raw)
 
+        if c6_bound <= 0 or not validate_sums_diffs(u_set, c6_bound):
+            return EvalResult.fail(
+                f"Validity check failed for C6 set (c6_bound={c6_bound}, set_size={len(u_set)})",
+                metrics={"c6_bound": c6_bound, "target_ratio": 0.0, "set_size": int(len(u_set))},
+            )
 
-def evaluate(program_path: str, timeout_seconds: int = TIMEOUT_SECONDS) -> dict[str, Any]:
-    """Evaluate the program and return metrics."""
-    start_time = time.time()
-
-    try:
-        u_set, c6_bound = run_program(program_path)
-        eval_time = time.time() - start_time
-
-        u_set = np.asarray(u_set, dtype=int)
-        valid = validate_sums_diffs(u_set, c6_bound)
-        target_ratio = BENCHMARK / float(c6_bound) if valid else 0.0
-        validity = 1.0 if valid else 0.0
-        combined_score = target_ratio * validity
-
-        return {
-            "c6_bound": float(c6_bound),
-            "target_ratio": float(target_ratio),
-            "validity": float(validity),
-            "set_size": len(u_set),
-            "max_val": int(np.max(u_set)),
-            "eval_time": float(eval_time),
-            "combined_score": float(combined_score),
-        }
-
-    except Exception as e:
-        return {
-            "c6_bound": 0.0,
-            "target_ratio": 0.0,
-            "validity": 0.0,
-            "error": str(e),
-            "traceback": traceback.format_exc(),
-            "eval_time": time.time() - start_time,
-        }
-
-
-def is_successful(result: dict[str, Any]) -> bool:
-    if result.get("traceback") or result.get("error"):
-        return False
-    return result.get("combined_score", 0) > 0
-
-
-def format_result(result: dict[str, Any], artifact_ref: str) -> dict[str, Any]:
-    success = is_successful(result)
-    status = "success" if success else "failure"
-    fitness = result.get("combined_score", 0.0)
-
-    metric_keys = [
-        "validity",
-        "eval_time",
-        "c6_bound",
-        "set_size",
-        "max_val",
-        "target_ratio",
-    ]
-    metrics = {}
-    for key in metric_keys:
-        if key in result:
-            metrics[key] = result[key]
-    profile = {key: result[key] for key in ["validity", "eval_time"] if key in result}
-    exclude_keys = {"combined_score", *metric_keys, "error", "traceback"}
-    misc = {k: v for k, v in result.items() if k not in exclude_keys}
-
-    return {"status": status, "artifact_ref": artifact_ref, "fitness": fitness, "metrics": metrics, "profile": profile, "misc": misc}
-
-
-def save_result(result: dict[str, Any], output_path: str, artifact_ref: str) -> None:
-    output_dir = os.path.dirname(output_path)
-    if output_dir:
-        os.makedirs(output_dir, exist_ok=True)
-    formatted = format_result(result, artifact_ref)
-    with open(output_path, "w", encoding="utf-8") as f:
-        json.dump(formatted, f, indent=2, ensure_ascii=False)
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Sums and Differences of Finite Sets Evaluator")
-    parser.add_argument("--run-id", required=True)
-    parser.add_argument("--task-id", required=True)
-    parser.add_argument("--artifact-ref", required=True)
-    parser.add_argument("--timeout", type=int, default=TIMEOUT_SECONDS)
-    parser.add_argument("--out")
-    args = parser.parse_args()
-
-    if not os.path.exists(args.artifact_ref):
-        print(f"Program file not found: {args.artifact_ref}")
-        sys.exit(1)
-
-    result = evaluate(args.artifact_ref, timeout_seconds=args.timeout)
-    result["run_id"] = args.run_id
-    result["task_id"] = args.task_id
-    result["timestamp"] = time.strftime("%Y-%m-%d %H:%M:%S")
-
-    output_path = args.out or os.path.join(os.path.dirname(args.artifact_ref), "eval_result.json")
-    save_result(result, output_path, args.artifact_ref)
-
-    if is_successful(result):
-        print(output_path)
-        sys.exit(0)
-    else:
-        print(result.get("traceback", result.get("error", "Unknown error")))
-        sys.exit(1)
+        target_ratio = float(BENCHMARK / c6_bound)
+        return EvalResult.ok(
+            fitness=target_ratio,
+            metrics={
+                "c6_bound": c6_bound,
+                "target_ratio": target_ratio,
+                "set_size": int(len(u_set)),
+                "max_val": int(np.max(u_set)),
+            },
+        )
 
 
 if __name__ == "__main__":
-    main()
+    SumsDiffsFiniteSetsEvaluator().run()
