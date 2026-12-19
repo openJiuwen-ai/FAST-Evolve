@@ -73,8 +73,20 @@ def configure_run(
         config.budget.max_total_tasks = int(configs["max_total_tasks"])
         config.scheduler.lineage_root_number = max(int(configs["lineage_root_number"]), 1)
         config.scheduler.max_concurrent_tasks = max(int(configs["max_concurrent_tasks"]), 1)
-        config.meta_evolve.enabled = _bool_from_env(META_EVOLVE_ENABLED_ENV, config.meta_evolve.enabled)
-        config.notes.enabled = _bool_from_env(NOTES_ENABLED_ENV, config.notes.enabled)
+        for name, value in (configs.get("parent_selection") or {}).items():
+            setattr(config.parent_selection, name, value)
+        for name, value in (configs.get("inspiration") or {}).items():
+            setattr(config.inspiration, name, value)
+        config.meta_evolve.enabled = (
+            bool(configs["meta_evolve_enabled"])
+            if "meta_evolve_enabled" in configs
+            else _bool_from_env(META_EVOLVE_ENABLED_ENV, config.meta_evolve.enabled)
+        )
+        config.notes.enabled = (
+            bool(configs["notes_enabled"])
+            if "notes_enabled" in configs
+            else _bool_from_env(NOTES_ENABLED_ENV, config.notes.enabled)
+        )
         _scale_notes_rounds(config)
         _scale_plateau(config)
     with RunState(run_id) as run_state:
@@ -250,51 +262,25 @@ def record_attempt(
         )
 
     subagent_id = str(verification_result.get("subagent_id") or "")
-    parent_id = context.parent_id if context.parent_selected else None
-    inspiration_ids = list(context.inspiration_ids)
-    generation = pool.infer_next_generation(parent_id)
-
     status = str(verification_result.get("status", "")).lower()
     fitness = _extract_fitness(verification_result)
     verification_metrics = dict(verification_result.get("metrics") or {})
     best_before = _best_fitness(pool)
-    in_success_pool = False
-    success_record_id = None
 
-    if status == "success" and fitness is not None:
-        success_record_id = task_id
-        if task_id in pool:
-            # The pool keeps one record per task; a later success for the
-            # same task is logged but does not enter the pool again.
-            logger.warning(
-                f"run {run_id}: task {task_id} succeeded again on attempt "
-                f"{resolved_attempt_id} after already entering the success pool"
-            )
-        else:
-            in_success_pool = True
-
-    attempt = AttemptRecord(
-        id=resolved_attempt_id,
-        run_id=run_id,
-        task_id=task_id,
-        subagent_id=subagent_id,
+    attempt = save_attempt(
+        run_id,
+        task_id,
+        resolved_attempt_id,
         artifact_ref=resolved_artifact_ref,
-        parent_id=parent_id,
-        inspiration_ids=inspiration_ids,
-        generation=generation,
         verification_result=verification_result,
-        meta_guidance_id=context.meta_guidance_id,
-        anchor_parent_id=context.anchor_parent_id,
+        context=context,
+        pool=pool,
+        attempts=attempts,
+        subagent_id=subagent_id,
         verification_result_ref=verification_result_ref,
-        sketch=str(verification_result.get("summary") or ""),
-        in_success_pool=in_success_pool,
-        success_record_id=success_record_id if in_success_pool else None,
     )
-    attempts.append(attempt)
-    logger.info(
-        f"run {run_id}: task {task_id} attempt {resolved_attempt_id} recorded, "
-        f"status={status} fitness={fitness} in_success_pool={in_success_pool}"
-    )
+    in_success_pool = attempt.in_success_pool
+    success_record_id = attempt.success_record_id
 
     final_task_attempt = status == "success" or _attempt_number(resolved_attempt_id) >= max_attempts
     if final_task_attempt:
@@ -527,6 +513,61 @@ def finalize_run(run_id: str, stop_reason: str | None) -> dict[str, str]:
         lineage_tree=_lineage(pool),
         run_state=RunState(run_id),
     )
+
+
+def save_attempt(
+    run_id: str,
+    task_id: str,
+    attempt_id: str,
+    *,
+    artifact_ref: Any,
+    verification_result: dict[str, Any],
+    context: TaskContext,
+    pool: SuccessPool | None = None,
+    attempts: Attempts | None = None,
+    subagent_id: str = "",
+    verification_result_ref: str | None = None,
+) -> AttemptRecord:
+    """Append one attempt record to ``Attempts`` and mark pool entry on first valid success."""
+    pool = pool if pool is not None else SuccessPool(run_id)
+    attempts = attempts if attempts is not None else Attempts(run_id)
+    parent_id = context.parent_id if context.parent_selected else None
+    status = str(verification_result.get("status", "")).lower()
+    fitness = _extract_fitness(verification_result)
+
+    in_success_pool = False
+    if status == "success" and fitness is not None:
+        if task_id in pool:
+            logger.warning(
+                f"run {run_id}: task {task_id} succeeded again on attempt "
+                f"{attempt_id} after already entering the success pool"
+            )
+        else:
+            in_success_pool = True
+
+    attempt = AttemptRecord(
+        id=attempt_id,
+        run_id=run_id,
+        task_id=task_id,
+        subagent_id=subagent_id,
+        artifact_ref=artifact_ref,
+        parent_id=parent_id,
+        inspiration_ids=list(context.inspiration_ids),
+        generation=pool.infer_next_generation(parent_id),
+        verification_result=verification_result,
+        meta_guidance_id=context.meta_guidance_id,
+        anchor_parent_id=context.anchor_parent_id,
+        verification_result_ref=verification_result_ref,
+        sketch=str(verification_result.get("summary") or ""),
+        in_success_pool=in_success_pool,
+        success_record_id=task_id if in_success_pool else None,
+    )
+    attempts.append(attempt)
+    logger.info(
+        f"run {run_id}: task {task_id} attempt {attempt_id} recorded, "
+        f"status={status} fitness={fitness} in_success_pool={in_success_pool}"
+    )
+    return attempt
 
 
 def _config(run_id: str) -> Config:

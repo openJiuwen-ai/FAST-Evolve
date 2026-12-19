@@ -17,11 +17,15 @@ must stay free of ``evotrias`` imports -- ``evotrias.logger`` will read
 from __future__ import annotations
 
 import re
+from contextvars import ContextVar
 from pathlib import Path
+
+WORKSPACE_ROOT: ContextVar[Path] = ContextVar("evotrias_workspace_root", default=Path("."))
 
 DB_ROOT = Path(".evotrias") / "db"
 HOOKS_ROOT = Path(".evotrias") / "hooks"
 LOCKS_ROOT = Path(".evotrias") / "locks"
+LOGS_ROOT = Path(".evotrias") / "logs"
 RUNS_ROOT = Path("runs")
 
 SESSION_MAP = DB_ROOT / "session_map.json"
@@ -51,7 +55,14 @@ def _safe_name(value: str) -> str:
 
 
 def run_dir(run_id: str) -> Path:
-    return DB_ROOT / "runs" / _safe_name(run_id)
+    return WORKSPACE_ROOT.get() / DB_ROOT / "runs" / _safe_name(run_id)
+
+
+def log_paths() -> tuple[Path, Path, Path]:
+    """Return ``(log_dir, latest_log_path, logs_lock_path)`` under the active workspace."""
+    root = WORKSPACE_ROOT.get()
+    log_dir = root / LOGS_ROOT
+    return log_dir, log_dir / "latest.log", root / LOGS_LOCK
 
 
 def public_run_dir(run_id: str, root: str | Path = "") -> Path:

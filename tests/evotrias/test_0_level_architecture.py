@@ -2,9 +2,9 @@
 """Package-level dependency rules for ``evotrias``.
 
 Dependencies only point downward: ``mcp -> evolve_ctrl -> db``,
-``dashboard -> db``, ``hooks -> scheduler -> db``; ``db`` never imports an
-upper layer.  These tests read every module with ``ast`` so a stray import
-fails here, not in a code review.
+``sdk -> evolve_ctrl / scheduler / db``, ``dashboard -> db``,
+``hooks -> scheduler -> db``; lower layers never import upper layers, and
+nothing outside ``sdk`` imports ``sdk``.
 """
 
 from __future__ import annotations
@@ -60,21 +60,35 @@ def test_mcp_does_not_touch_db():
 
 
 def test_dashboard_only_reads_db():
-    assert _violations("evotrias/dashboard/", {"evolve_ctrl", "mcp", "hooks", "permissions", "scheduler"}) == []
+    assert _violations("evotrias/dashboard/", {"evolve_ctrl", "mcp", "sdk", "hooks", "permissions", "scheduler"}) == []
 
 
 def test_db_does_not_depend_on_upper_layers():
-    upper = {"evolve_ctrl", "mcp", "hooks", "permissions", "scheduler", "dashboard", "logger"}
+    upper = {"evolve_ctrl", "mcp", "sdk", "hooks", "permissions", "scheduler", "dashboard", "logger"}
     assert _violations("evotrias/db/", upper) == []
 
 
 def test_evolve_ctrl_does_not_import_mcp_or_hooks():
-    assert _violations("evotrias/evolve_ctrl/", {"mcp", "hooks", "permissions", "dashboard"}) == []
+    assert _violations("evotrias/evolve_ctrl/", {"mcp", "sdk", "hooks", "permissions", "dashboard"}) == []
+
+
+def test_sdk_does_not_depend_on_mcp_hooks_ui_or_setup():
+    forbidden = {"mcp", "hooks", "dashboard", "permissions", "setup", "cli", "tui_art"}
+    assert _violations("evotrias/sdk/", forbidden) == []
+
+
+def test_nothing_outside_sdk_imports_sdk():
+    violations = [
+        module
+        for module, targets in _imports_by_module().items()
+        if not module.startswith("evotrias/sdk/") and "sdk" in targets
+    ]
+    assert violations == []
 
 
 def test_harness_does_not_depend_on_runtime_layers():
     # harness only describes workspace files and launch commands; it must not pull in the runtime.
-    runtime = {"hooks", "mcp", "db", "evolve_ctrl", "dashboard", "scheduler", "permissions"}
+    runtime = {"hooks", "mcp", "sdk", "db", "evolve_ctrl", "dashboard", "scheduler", "permissions"}
     assert _violations("evotrias/setup/harness/", runtime) == []
 
 

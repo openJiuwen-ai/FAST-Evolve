@@ -11,8 +11,6 @@ from evotrias.db import paths
 from evotrias.utils.filelock import blocking_filelock
 
 _LOGGER_NAME = "evotrias"
-_LOG_DIR = os.path.join(".", ".evotrias", "logs")
-_LOG_PATH = os.path.join(_LOG_DIR, "latest.log")
 _ROTATE_BYTES = 1 * 1024 * 1024
 _FORMAT = "%(asctime)s %(levelname)s <%(process)d> %(filename)s:%(lineno)d[%(funcName)s] %(message)s"
 _DATEFMT = "%Y-%m-%dT%H:%M:%S%z"
@@ -22,27 +20,29 @@ class _RotatingFileHandler(logging.Handler):
 
     @staticmethod
     def _rotate() -> None:
+        log_dir, log_path, _ = paths.log_paths()
         ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
-        archived = os.path.join(_LOG_DIR, f"{ts}.log")
+        archived = os.path.join(log_dir, f"{ts}.log")
         counter = 0
         # A prior rotation this same second leaves either [ts].log.tar.gz
         # (tar succeeded) or [ts].log (tar failed); neither may be clobbered.
         while os.path.exists(f"{archived}.tar.gz") or os.path.exists(archived):
             counter += 1
-            archived = os.path.join(_LOG_DIR, f"{ts}.{counter}.log")
-        os.rename(_LOG_PATH, archived)
+            archived = os.path.join(log_dir, f"{ts}.{counter}.log")
+        os.rename(log_path, archived)
         with tarfile.open(f"{archived}.tar.gz", "w:gz") as tar:
             tar.add(archived, arcname=os.path.basename(archived))
         os.remove(archived)
 
     def emit(self, record: logging.LogRecord) -> None:
+        log_dir, log_path, lock_path = paths.log_paths()
         try:
             msg = self.format(record) + "\n"
-            os.makedirs(_LOG_DIR, exist_ok=True)
-            with blocking_filelock(paths.LOGS_LOCK, timeout=5.0) as held:
+            os.makedirs(log_dir, exist_ok=True)
+            with blocking_filelock(lock_path, timeout=5.0) as held:
                 # held=False only after timeout: better an unguarded write
                 # than a lost line; rotation is skipped, it has fallbacks.
-                with open(_LOG_PATH, "a", encoding="utf-8") as f:
+                with open(log_path, "a", encoding="utf-8") as f:
                     f.write(msg)
                     size = f.tell()
                 if held and size >= _ROTATE_BYTES:
@@ -54,8 +54,8 @@ class _RotatingFileHandler(logging.Handler):
             try:
                 ts = datetime.now().astimezone().strftime(_DATEFMT)
                 line = f"{ts} ERROR <{os.getpid()}> LOGGER EMIT FAILED:\n{traceback.format_exc()}"
-                with blocking_filelock(paths.LOGS_LOCK, timeout=1.0):
-                    with open(_LOG_PATH, "a", encoding="utf-8") as f:
+                with blocking_filelock(lock_path, timeout=1.0):
+                    with open(log_path, "a", encoding="utf-8") as f:
                         f.write(line)
             except Exception:
                 pass
