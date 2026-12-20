@@ -2,7 +2,7 @@
 """Standardized base evaluator and subprocess candidate runner for EvoTrias benchmarks.
 
 This module uses the Python standard library only so benchmark skills can depend
-on ``evotrias.eval_runner`` without pulling in extra runtime packages.
+on ``evotrias.evaluator`` without pulling in extra runtime packages.
 """
 
 from __future__ import annotations

@@ -10,7 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from evotrias.eval_runner import BaseEvaluator, EvalResult
+from evotrias.evaluator import BaseEvaluator, EvalResult
 
 EVAL_TIMEOUT_SECONDS = 300
 

@@ -11,7 +11,7 @@ import tempfile
 import textwrap
 from typing import Any
 
-from evotrias.eval_runner import BaseEvaluator, EvalResult
+from evotrias.evaluator import BaseEvaluator, EvalResult
 
 GPU_MEM_SIZE = 80  # GB
 NUM_TESTS = 50

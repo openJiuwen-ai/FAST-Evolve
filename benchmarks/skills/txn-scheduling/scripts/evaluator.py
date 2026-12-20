@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from evotrias.eval_runner import BaseEvaluator, EvalResult, run_python_candidate
+from evotrias.evaluator import BaseEvaluator, EvalResult, run_python_candidate
 
 ASSETS_DIR = Path(__file__).resolve().parents[1] / "assets"
 EVAL_TIMEOUT_SECONDS = 600.0

@@ -12,7 +12,7 @@ import textwrap
 from pathlib import Path
 from typing import Any
 
-from evotrias.eval_runner import BaseEvaluator, EvalResult
+from evotrias.evaluator import BaseEvaluator, EvalResult
 
 BENCHMARK_DIR = Path(__file__).resolve().parents[1]
 WORKLOAD_PATH = os.environ.get("ADRS_EPLB_WORKLOAD", str(BENCHMARK_DIR / "expert-load.json"))

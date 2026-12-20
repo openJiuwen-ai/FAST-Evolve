@@ -16,7 +16,7 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from evotrias.eval_runner import BaseEvaluator, EvalResult
+from evotrias.evaluator import BaseEvaluator, EvalResult
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 MANIFEST_PATH = SKILL_DIR / "suite_manifest.json"

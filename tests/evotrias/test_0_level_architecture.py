@@ -78,6 +78,12 @@ def test_harness_does_not_depend_on_runtime_layers():
     assert _violations("evotrias/setup/harness/", runtime) == []
 
 
+def test_evaluator_does_not_depend_on_runtime_layers():
+    # evaluator is a standalone stdlib-only layer for benchmark scripts.
+    runtime = {"hooks", "mcp", "db", "evolve_ctrl", "dashboard", "scheduler", "permissions", "setup", "logger"}
+    assert _violations("evotrias/evaluator/", runtime) == []
+
+
 def _setup_modules_imported(module_path: Path) -> set[str]:
     """``evotrias.setup.<name>`` modules (by ``name``) a file imports."""
     names: set[str] = set()

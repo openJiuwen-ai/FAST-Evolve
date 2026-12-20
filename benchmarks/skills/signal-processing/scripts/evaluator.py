@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import time
 
-from evotrias.eval_runner import BaseEvaluator, EvalResult, run_python_candidate
+from evotrias.evaluator import BaseEvaluator, EvalResult, run_python_candidate
 
 TARGET_VALUE = 1.0
 PER_SIGNAL_TIMEOUT_SECONDS = 15.0

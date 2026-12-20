@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from evotrias.eval_runner import BaseEvaluator, EvalResult, run_python_candidate
+from evotrias.evaluator import BaseEvaluator, EvalResult, run_python_candidate
 
 # Benchmark from AlphaEvolve (lower is better - we want to minimize C5)
 BENCHMARK = 0.38092303510845016

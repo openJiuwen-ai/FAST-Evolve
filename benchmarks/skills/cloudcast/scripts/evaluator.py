@@ -12,7 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from evotrias.eval_runner import BaseEvaluator, EvalResult, run_python_candidate
+from evotrias.evaluator import BaseEvaluator, EvalResult, run_python_candidate
 
 BENCHMARK_DIR = Path(__file__).resolve().parents[1]
 PRIVATE_EVAL_DIR = Path(__file__).resolve().parent / "_eval"

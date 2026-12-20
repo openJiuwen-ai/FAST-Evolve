@@ -12,7 +12,7 @@ import textwrap
 from pathlib import Path
 from typing import Any
 
-from evotrias.eval_runner import BaseEvaluator, EvalResult
+from evotrias.evaluator import BaseEvaluator, EvalResult
 
 BENCHMARK_DIR = Path(__file__).resolve().parents[1]
 ASSETS_DIR = BENCHMARK_DIR / "assets"

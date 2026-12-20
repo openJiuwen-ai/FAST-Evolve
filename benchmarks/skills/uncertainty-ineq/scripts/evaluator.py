@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import math
 
-from evotrias.eval_runner import BaseEvaluator, EvalResult, run_python_candidate
+from evotrias.evaluator import BaseEvaluator, EvalResult, run_python_candidate
 
 BENCHMARK = 0.3215872333529007
 EVAL_TIMEOUT_SECONDS = 600

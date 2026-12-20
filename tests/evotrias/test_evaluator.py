@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
-"""Unit tests for ``evotrias.eval_runner``."""
+"""Unit tests for ``evotrias.evaluator``."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from evotrias.eval_runner import DEADLINE_ENV_VAR, BaseEvaluator, EvalResult, run_python_candidate
+from evotrias.evaluator import DEADLINE_ENV_VAR, BaseEvaluator, EvalResult, run_python_candidate
 
 
 class _SimpleEval(BaseEvaluator):

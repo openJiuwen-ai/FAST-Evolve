@@ -11,7 +11,7 @@ import tempfile
 import textwrap
 from typing import Any
 
-from evotrias.eval_runner import BaseEvaluator, EvalResult
+from evotrias.evaluator import BaseEvaluator, EvalResult
 
 # Reference cycle thresholds for forest_height=10, rounds=16, batch_size=256.
 BASELINE_CYCLES = 147_734

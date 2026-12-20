@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import math
 
-from evotrias.eval_runner import BaseEvaluator, EvalResult, run_python_candidate
+from evotrias.evaluator import BaseEvaluator, EvalResult, run_python_candidate
 
 N_HEX = 11
 BENCHMARK = 1 / 3.930092
