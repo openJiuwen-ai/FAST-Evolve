@@ -21,8 +21,7 @@ from evotrias.utils.path_util import resolve_path
 @register(Agents.TASK_EXECUTOR, priority=0)
 class NoEvaluatorAccess(Handler):
     rule_name = "no_evaluator_access"
-    _FORBIDDEN_FILES = ("evaluator.py",)
-    _FORBIDDEN_SEGMENTS = ("scripts/_eval/",)
+    _FORBIDDEN_PATHS = ("evaluator.py", "scripts/_eval/")
 
     @staticmethod
     def filter(tool_type: Tools, tool_param: dict[str, Any], run_id: str, agent_info: AgentInfo) -> bool:
@@ -31,13 +30,13 @@ class NoEvaluatorAccess(Handler):
     @staticmethod
     def _is_forbidden_target(raw: str) -> bool:
         normalized = raw.replace("\\", "/").lower()
-        for forbidden in NoEvaluatorAccess._FORBIDDEN_FILES:
-            if normalized.endswith(forbidden) or forbidden in normalized:
+        for forbidden in NoEvaluatorAccess._FORBIDDEN_PATHS:
+            if forbidden in normalized:
                 return True
-        for segment in NoEvaluatorAccess._FORBIDDEN_SEGMENTS:
-            trimmed = segment.rstrip("/")
-            if segment in normalized or normalized.endswith(f"/{trimmed}") or normalized == trimmed:
-                return True
+            if forbidden.endswith("/"):
+                dir_name = forbidden.rstrip("/")
+                if normalized == dir_name or normalized.endswith(f"/{dir_name}"):
+                    return True
         return False
 
     @staticmethod

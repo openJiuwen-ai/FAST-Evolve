@@ -6,9 +6,6 @@ on ``evotrias.evaluator`` without pulling in extra runtime packages.
 """
 
 from evotrias.evaluator.base import (
-    DEADLINE_ENV_VAR,
-    STANDARD_ARG_DESTS,
-    STANDARD_ARG_FLAGS,
     BaseEvaluator,
     EvalResult,
     run_python_candidate,
@@ -16,9 +13,6 @@ from evotrias.evaluator.base import (
 
 __all__ = [
     "BaseEvaluator",
-    "DEADLINE_ENV_VAR",
     "EvalResult",
-    "STANDARD_ARG_DESTS",
-    "STANDARD_ARG_FLAGS",
     "run_python_candidate",
 ]

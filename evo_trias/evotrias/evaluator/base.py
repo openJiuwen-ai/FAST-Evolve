@@ -25,39 +25,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-STANDARD_ARG_FLAGS = frozenset({"--run-id", "--task-id", "--artifact-ref", "--out"})
-STANDARD_ARG_DESTS = frozenset({"run_id", "task_id", "artifact_ref", "out"})
-DEADLINE_ENV_VAR = "EVOTRIAS_EVAL_DEADLINE_EPOCH"
+_STANDARD_ARG_DESTS = frozenset({"run_id", "task_id", "artifact_ref", "out"})
 
 
-def _json_safe(value: Any) -> Any:
-    """Recursively normalize values for strict JSON (NaN/Inf -> None)."""
-    if isinstance(value, bool) or value is None:
-        return value
+def _clean_non_finite(value: Any) -> Any:
+    """Recursively replace NaN/Inf floats with ``None`` for strict JSON."""
     if isinstance(value, float):
         return value if math.isfinite(value) else None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str):
-        return value
-    if isinstance(value, Path):
-        return str(value)
     if isinstance(value, Mapping):
-        return {str(k): _json_safe(v) for k, v in value.items()}
+        return {k: _clean_non_finite(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_json_safe(item) for item in value]
-    # Support numpy scalars/arrays or custom numeric types without importing numpy.
-    if hasattr(value, "item") and callable(value.item):
-        try:
-            return _json_safe(value.item())
-        except Exception:
-            pass
-    if hasattr(value, "tolist") and callable(value.tolist):
-        try:
-            return _json_safe(value.tolist())
-        except Exception:
-            pass
-    return str(value)
+        return [_clean_non_finite(item) for item in value]
+    return value
 
 
 def _utc_now_iso() -> str:
@@ -123,10 +102,6 @@ class EvalResult:
             profile=dict(profile) if profile is not None else None,
         )
 
-    @property
-    def is_success(self) -> bool:
-        return self.status == "success" and self.fitness is not None and math.isfinite(self.fitness)
-
 
 class _CandidateExecutionError(RuntimeError):
     """Internal error carrying a candidate subprocess's message and traceback separately."""
@@ -142,10 +117,8 @@ def run_python_candidate(
     *,
     timeout: float,
     args: Sequence[Any] = (),
-    kwargs: Mapping[str, Any] | None = None,
     extra_sys_paths: Iterable[str | os.PathLike[str]] = (),
     env: Mapping[str, str] | None = None,
-    deadline_margin: float = 0.0,
 ) -> Any:
     """Run ``entrypoint`` from a candidate Python file inside an isolated subprocess.
 
@@ -153,13 +126,8 @@ def run_python_candidate(
     evaluator's stdout contract. Paths are passed via ``repr()`` literals so
     Windows backslashes are always escaped safely.
     """
-    if timeout <= 0:
-        raise ValueError(f"timeout must be positive, got {timeout!r}")
-
     program_abs = os.path.abspath(os.fspath(artifact_ref))
-    sys_paths = [os.path.dirname(program_abs)]
-    for extra in extra_sys_paths:
-        sys_paths.append(os.path.abspath(os.fspath(extra)))
+    sys_paths = [os.path.dirname(program_abs), *(os.path.abspath(os.fspath(p)) for p in extra_sys_paths)]
 
     with tempfile.NamedTemporaryFile(mode="w", suffix=".py", encoding="utf-8", delete=False) as temp_file:
         script_path = temp_file.name
@@ -185,7 +153,7 @@ def run_python_candidate(
 
             try:
                 with open(INPUT_PATH, "rb") as _fh:
-                    _args, _kwargs = pickle.load(_fh)
+                    _args = pickle.load(_fh)
                 _spec = importlib.util.spec_from_file_location("candidate_program", PROGRAM_PATH)
                 if _spec is None or _spec.loader is None:
                     raise RuntimeError(f"Unable to load candidate module from {{PROGRAM_PATH}}")
@@ -193,8 +161,7 @@ def run_python_candidate(
                 _spec.loader.exec_module(_module)
                 if not hasattr(_module, ENTRYPOINT):
                     raise AttributeError(f"Candidate program does not define {{ENTRYPOINT!r}}")
-                _fn = getattr(_module, ENTRYPOINT)
-                _value = _fn(*_args, **_kwargs)
+                _value = getattr(_module, ENTRYPOINT)(*_args)
                 with open(OUTPUT_PATH, "wb") as _fh:
                     pickle.dump({{"ok": True, "value": _value}}, _fh)
             except Exception as _exc:
@@ -203,15 +170,11 @@ def run_python_candidate(
             """)
         temp_file.write(runner_code)
 
-    child_env = dict(os.environ)
-    safe_margin = min(max(float(deadline_margin), 0.0), max(0.0, float(timeout) * 0.25))
-    child_env[DEADLINE_ENV_VAR] = str(time.time() + max(0.0, float(timeout) - safe_margin))
-    if env:
-        child_env.update({str(k): str(v) for k, v in env.items()})
+    child_env = {**os.environ, **env} if env else None
 
     try:
         with open(input_path, "wb") as fh:
-            pickle.dump((tuple(args), dict(kwargs or {})), fh)
+            pickle.dump(tuple(args), fh)
 
         process = subprocess.Popen(
             [sys.executable, script_path],
@@ -236,9 +199,10 @@ def run_python_candidate(
                 payload = pickle.load(fh)
             if payload.get("ok"):
                 return payload["value"]
-            err_msg = payload.get("error") or "Candidate execution failed"
-            tb_text = payload.get("traceback")
-            raise _CandidateExecutionError(err_msg, candidate_traceback=tb_text)
+            raise _CandidateExecutionError(
+                payload.get("error") or "Candidate execution failed",
+                candidate_traceback=payload.get("traceback"),
+            )
 
         if process.returncode != 0:
             err_text = stderr_bytes.decode("utf-8", errors="replace").strip()[-2000:]
@@ -276,61 +240,41 @@ class BaseEvaluator(ABC):
         """Evaluate one candidate artifact and return an ``EvalResult``."""
 
     def add_extra_args(self, parser: argparse.ArgumentParser) -> None:
-        """Register optional benchmark-specific CLI arguments.
-
-        Registered flags must not collide with the 4 standard reserved flags
-        (``--run-id``, ``--task-id``, ``--artifact-ref``, ``--out``).
-        """
+        """Register optional benchmark-specific CLI arguments."""
 
     def _build_parser(self) -> argparse.ArgumentParser:
-        extra_parser = argparse.ArgumentParser(add_help=False)
-        self.add_extra_args(extra_parser)
-        for action in extra_parser._actions:
-            if action.dest == "help":
-                continue
-            overlap_flags = set(action.option_strings) & STANDARD_ARG_FLAGS
-            if overlap_flags or action.dest in STANDARD_ARG_DESTS:
-                raise ValueError(
-                    f"Extra argument {action.option_strings or action.dest!r} conflicts with standard evaluator args"
-                )
-
-        parser = argparse.ArgumentParser(description=self.description, parents=[extra_parser])
+        parser = argparse.ArgumentParser(description=self.description)
         parser.add_argument("--run-id", required=True, help="Evolution run identifier")
         parser.add_argument("--task-id", required=True, help="Evolution task identifier")
         parser.add_argument("--artifact-ref", required=True, help="Candidate artifact path")
         parser.add_argument("--out", required=True, help="Output JSON file path")
+        self.add_extra_args(parser)
         return parser
 
     def _serialize(self, result: EvalResult, eval_time: float) -> dict[str, Any]:
-        success = result.is_success
-        status = "success" if success else "failure"
-        fitness = float(result.fitness) if success and result.fitness is not None else None
+        success = result.status == "success"
 
         metrics = dict(result.metrics)
         metrics["validity"] = 1.0 if success else 0.0
         metrics.setdefault("eval_time", float(eval_time))
 
-        misc = dict(result.misc)
-        misc.update(
-            {
-                "run_id": self.run_id,
-                "task_id": self.task_id,
-                "timestamp": _utc_now_iso(),
-            }
-        )
-        if not success and not misc.get("error"):
-            misc["error"] = "Unknown evaluation failure"
+        misc = {
+            **result.misc,
+            "run_id": self.run_id,
+            "task_id": self.task_id,
+            "timestamp": _utc_now_iso(),
+        }
 
         payload: dict[str, Any] = {
-            "status": status,
+            "status": result.status,
             "artifact_ref": self.artifact_ref,
-            "fitness": fitness,
+            "fitness": result.fitness if success else None,
             "metrics": metrics,
             "misc": misc,
         }
         if result.profile is not None:
             payload["profile"] = dict(result.profile)
-        return _json_safe(payload)
+        return _clean_non_finite(payload)
 
     def _write_output(self, payload: dict[str, Any]) -> None:
         out_path = Path(self.out_path)
@@ -342,15 +286,14 @@ class BaseEvaluator(ABC):
 
     def execute(self, argv: Sequence[str] | None = None) -> int:
         """Parse CLI arguments, run evaluation, persist JSON, and return exit code."""
-        parser = self._build_parser()
-        parsed = parser.parse_args(argv)
+        parsed = self._build_parser().parse_args(argv)
 
         self.run_id = str(parsed.run_id)
         self.task_id = str(parsed.task_id)
         self.artifact_ref = str(parsed.artifact_ref)
         self.out_path = str(parsed.out)
 
-        extra_dict = {k: v for k, v in vars(parsed).items() if k not in STANDARD_ARG_DESTS}
+        extra_dict = {k: v for k, v in vars(parsed).items() if k not in _STANDARD_ARG_DESTS}
         self.extra_args = argparse.Namespace(**extra_dict)
 
         start = time.perf_counter()
@@ -379,7 +322,7 @@ class BaseEvaluator(ABC):
         if payload["status"] == "success":
             print(self.out_path)
             return 0
-        print(payload["misc"].get("error") or "Unknown evaluation failure")
+        print(payload["misc"]["error"])
         return 1
 
     def run(self, argv: Sequence[str] | None = None) -> None:

@@ -39,16 +39,15 @@ class TxnSchedulingEvaluator(BaseEvaluator):
     description = "Transaction Scheduling Benchmark Evaluator"
 
     def evaluate(self, artifact_ref: str) -> EvalResult:
-        safe_margin = min(DEADLINE_SAFETY_MARGIN_SECONDS, max(0.0, EVAL_TIMEOUT_SECONDS * 0.05))
-        legacy_deadline = str(time.time() + max(0.0, EVAL_TIMEOUT_SECONDS - safe_margin))
+        safe_margin = min(DEADLINE_SAFETY_MARGIN_SECONDS, EVAL_TIMEOUT_SECONDS * 0.05)
+        deadline = str(time.time() + EVAL_TIMEOUT_SECONDS - safe_margin)
         try:
             _reported_makespan, schedule = run_python_candidate(
                 artifact_ref,
                 entrypoint="get_random_costs",
                 timeout=EVAL_TIMEOUT_SECONDS,
                 extra_sys_paths=[ASSETS_DIR],
-                env={"TXN_EVAL_DEADLINE_EPOCH": legacy_deadline},
-                deadline_margin=safe_margin,
+                env={"TXN_EVAL_DEADLINE_EPOCH": deadline},
             )
         except TimeoutError as exc:
             return EvalResult.fail(

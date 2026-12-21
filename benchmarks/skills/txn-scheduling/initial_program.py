@@ -8,7 +8,7 @@ from workloads import WORKLOAD_1, WORKLOAD_2, WORKLOAD_3
 
 def remaining_time_seconds():
     """Return the evaluator-provided safe remainder of the shared budget."""
-    deadline = os.environ.get("EVOTRIAS_EVAL_DEADLINE_EPOCH") or os.environ.get("TXN_EVAL_DEADLINE_EPOCH")
+    deadline = os.environ.get("TXN_EVAL_DEADLINE_EPOCH")
     if deadline is None:
         return None
     try:

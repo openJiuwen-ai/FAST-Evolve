@@ -5,14 +5,13 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import time
 from pathlib import Path
 
 import pytest
 
-from evotrias.evaluator import DEADLINE_ENV_VAR, BaseEvaluator, EvalResult, run_python_candidate
+from evotrias.evaluator import BaseEvaluator, EvalResult, run_python_candidate
 
 
 class _SimpleEval(BaseEvaluator):
@@ -224,7 +223,7 @@ def test_extra_args_and_reserved_flag_collision(tmp_path: Path):
     assert payload["fitness"] == pytest.approx(10.0)
     assert payload["misc"]["problem_id"] == "101"
 
-    with pytest.raises(ValueError, match="conflicts with standard evaluator args"):
+    with pytest.raises(argparse.ArgumentError, match="--out"):
         _ConflictingArgsEval().execute(
             ["--run-id", "r", "--task-id", "t", "--artifact-ref", str(candidate), "--out", str(out)]
         )
@@ -249,7 +248,7 @@ def test_run_python_candidate_enforces_hard_subprocess_timeout(tmp_path: Path):
     assert elapsed < 5.0
 
 
-def test_run_python_candidate_passes_args_extra_sys_paths_and_deadline_env(tmp_path: Path):
+def test_run_python_candidate_passes_args_extra_sys_paths_and_env(tmp_path: Path):
     assets = tmp_path / "assets"
     assets.mkdir()
     (assets / "helper_mod.py").write_text("OFFSET = 7\n", encoding="utf-8")
@@ -258,23 +257,19 @@ def test_run_python_candidate_passes_args_extra_sys_paths_and_deadline_env(tmp_p
         (
             "import os\n"
             "import helper_mod\n"
-            f"def solve(x, mult=1):\n"
-            f"    deadline = float(os.environ[{DEADLINE_ENV_VAR!r}])\n"
-            "    return (x + helper_mod.OFFSET) * mult, deadline\n"
+            "def solve(x):\n"
+            '    scale = int(os.environ["CANDIDATE_SCALE"])\n'
+            "    return (x + helper_mod.OFFSET) * scale\n"
         ),
     )
 
-    before = time.time()
-    val, deadline = run_python_candidate(
+    val = run_python_candidate(
         candidate,
         entrypoint="solve",
         timeout=30.0,
         args=(3,),
-        kwargs={"mult": 2},
         extra_sys_paths=[assets],
-        deadline_margin=2.0,
+        env={"CANDIDATE_SCALE": "2"},
     )
     assert val == 20
-    assert math.isfinite(deadline)
-    assert before + 20.0 <= deadline <= before + 35.0
-    assert DEADLINE_ENV_VAR not in os.environ
+    assert "CANDIDATE_SCALE" not in os.environ
