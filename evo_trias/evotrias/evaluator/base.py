@@ -21,9 +21,10 @@ import traceback
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from evotrias.utils.time import utc_now_iso
 
 _STANDARD_ARG_DESTS = frozenset({"run_id", "task_id", "artifact_ref", "out"})
 
@@ -37,10 +38,6 @@ def _clean_non_finite(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_clean_non_finite(item) for item in value]
     return value
-
-
-def _utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 @dataclass
@@ -262,7 +259,7 @@ class BaseEvaluator(ABC):
             **result.misc,
             "run_id": self.run_id,
             "task_id": self.task_id,
-            "timestamp": _utc_now_iso(),
+            "timestamp": utc_now_iso(),
         }
 
         payload: dict[str, Any] = {

@@ -109,7 +109,7 @@ def test_success_contract_stdout_isolation_and_nan_cleaning(tmp_path: Path, caps
     assert "profile" not in payload
     assert payload["misc"]["run_id"] == "run_1"
     assert payload["misc"]["task_id"] == "task_001"
-    assert payload["misc"]["timestamp"].endswith("Z")
+    assert payload["misc"]["timestamp"].endswith("+00:00")
 
 
 def test_optional_profile_is_emitted_only_when_requested(tmp_path: Path):
