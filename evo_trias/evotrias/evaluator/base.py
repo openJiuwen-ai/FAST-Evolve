@@ -8,6 +8,7 @@ on ``evotrias.evaluator`` without pulling in extra runtime packages.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import math
 import os
@@ -162,6 +163,117 @@ def _reap(process: subprocess.Popen) -> None:
                         pass
 
 
+# Globals a candidate result may reference while the evaluator rebuilds it.
+# Candidate code is untrusted, so the parent process must never resolve an
+# attacker-chosen callable (for example ``builtins.exec``) from a pickled
+# result. Only pure-data stdlib types and NumPy array reconstruction helpers
+# are allowed by default; benchmark-provided helper classes are allowed via
+# ``extra_sys_paths`` (see ``_CandidateResultUnpickler``).
+_SAFE_RESULT_GLOBALS: dict[str, frozenset[str]] = {
+    "builtins": frozenset({"bytearray", "bytes", "complex", "frozenset", "range", "set", "slice"}),
+    "collections": frozenset({"Counter", "OrderedDict", "defaultdict", "deque"}),
+    "datetime": frozenset({"date", "datetime", "time", "timedelta", "timezone"}),
+    "decimal": frozenset({"Decimal"}),
+    "fractions": frozenset({"Fraction"}),
+    "numpy": frozenset({"dtype", "ndarray"}),
+    "numpy.core.multiarray": frozenset({"_reconstruct", "scalar"}),
+    "numpy._core.multiarray": frozenset({"_reconstruct", "scalar"}),
+    "numpy.core.numeric": frozenset({"_frombuffer"}),
+    "numpy._core.numeric": frozenset({"_frombuffer"}),
+}
+
+# Protocol 5 pickles NumPy arrays through out-of-band buffers; protocol 4 uses
+# only the reconstruction helpers above, so pin the child writer to protocol 4.
+_RESULT_PICKLE_PROTOCOL = 4
+
+
+def _is_within(path: str | os.PathLike[str], root: Path) -> bool:
+    try:
+        Path(path).resolve().relative_to(root)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+class _CandidateResultUnpickler(pickle.Unpickler):
+    """Rebuild candidate return values without executing untrusted code.
+
+    ``json`` cannot carry benchmark return values such as NumPy arrays or
+    benchmark-provided custom objects, so results travel back as pickle. The
+    unpickler refuses every global except:
+
+    * pure-data stdlib constructors (``_SAFE_RESULT_GLOBALS``);
+    * NumPy's array/scalar reconstruction helpers;
+    * classes/functions defined in modules that live under ``extra_sys_paths``
+      (trusted benchmark helper directories, e.g. Cloudcast's ``_eval``).
+
+    A malicious candidate that returns an object whose ``__reduce__`` points at
+    ``builtins.exec`` (or any other global) is rejected before the callable is
+    resolved, keeping the evaluator process free of candidate-controlled code
+    execution.
+    """
+
+    def __init__(self, file, *, trusted_roots: Sequence[Path]) -> None:
+        super().__init__(file)
+        self._trusted_roots = tuple(trusted_roots)
+
+    def find_class(self, module: str, name: str):
+        if name in _SAFE_RESULT_GLOBALS.get(module, ()):
+            return super().find_class(module, name)
+        if self._is_trusted_global(module, name):
+            return super().find_class(module, name)
+        raise pickle.UnpicklingError(f"refusing to unpickle candidate result global {module}.{name}")
+
+    def _is_trusted_global(self, module: str, name: str) -> bool:
+        if not self._trusted_roots:
+            return False
+        loaded = sys.modules.get(module)
+        added: list[str] = []
+        if loaded is None:
+            for root in reversed(self._trusted_roots):
+                root_str = str(root)
+                if root_str not in sys.path:
+                    sys.path.insert(0, root_str)
+                    added.append(root_str)
+            try:
+                loaded = importlib.import_module(module)
+            except Exception:
+                loaded = None
+            finally:
+                for entry in added:
+                    try:
+                        sys.path.remove(entry)
+                    except ValueError:
+                        pass
+        if loaded is None:
+            return False
+        origin = getattr(loaded, "__file__", None)
+        if not origin or not any(_is_within(origin, root) for root in self._trusted_roots):
+            return False
+        try:
+            target = getattr(loaded, name)
+        except AttributeError:
+            return False
+        owner = getattr(target, "__module__", None)
+        return isinstance(owner, str) and (owner == module or owner.startswith(module + "."))
+
+
+def _load_candidate_result(path: str, *, trusted_roots: Sequence[Path]) -> Any:
+    try:
+        with open(path, "rb") as fh:
+            payload = _CandidateResultUnpickler(fh, trusted_roots=trusted_roots).load()
+    except Exception as exc:
+        raise _CandidateExecutionError(f"Candidate result rejected: {exc}") from exc
+    if not isinstance(payload, Mapping) or "ok" not in payload:
+        raise _CandidateExecutionError("Candidate result has an unexpected format")
+    if payload.get("ok"):
+        return payload.get("value")
+    raise _CandidateExecutionError(
+        payload.get("error") or "Candidate execution failed",
+        candidate_traceback=payload.get("traceback"),
+    )
+
+
 def run_python_candidate(
     artifact_ref: str | os.PathLike[str],
     entrypoint: str,
@@ -178,22 +290,26 @@ def run_python_candidate(
     evaluator's stdout contract. Paths are passed via ``repr()`` literals so
     Windows backslashes are always escaped safely.
 
-    Inputs are pickled from the trusted evaluator into the child. Results travel
-    back as JSON only: the candidate is untrusted, so unpickling its output in
-    the evaluator process would let ``__reduce__`` execute arbitrary code outside
-    the subprocess boundary. Return values must therefore be JSON-serializable.
+    Inputs are pickled from the trusted evaluator into the child. Results may
+    be arbitrary picklable Python objects (NumPy arrays, benchmark-provided
+    helper classes, custom objects from ``extra_sys_paths``), but the evaluator
+    never calls plain ``pickle.load`` on them: the result is rebuilt through
+    ``_CandidateResultUnpickler``, which refuses untrusted globals so a
+    candidate's ``__reduce__`` cannot execute code in the evaluator process.
     """
     program_abs = os.path.abspath(os.fspath(artifact_ref))
-    sys_paths = [os.path.dirname(program_abs), *(os.path.abspath(os.fspath(p)) for p in extra_sys_paths)]
+    extra_paths = [os.path.abspath(os.fspath(p)) for p in extra_sys_paths]
+    sys_paths = [os.path.dirname(program_abs), *extra_paths]
+    trusted_roots = tuple(Path(p) for p in extra_paths)
 
     with tempfile.NamedTemporaryFile(mode="w", suffix=".py", encoding="utf-8", delete=False) as temp_file:
         script_path = temp_file.name
         input_path = f"{script_path}.in.pkl"
-        output_path = f"{script_path}.out.json"
+        output_path = f"{script_path}.out.pkl"
 
         runner_code = textwrap.dedent(f"""\
             import importlib.util
-            import json
+            import os
             import pickle
             import sys
             import traceback
@@ -204,6 +320,11 @@ def run_python_candidate(
             INPUT_PATH = {input_path!r}
             OUTPUT_PATH = {output_path!r}
 
+            # The runner script itself lives in the system temp directory;
+            # leaving that directory on sys.path would let unrelated files
+            # there shadow standard-library modules imported by the candidate.
+            _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+            sys.path[:] = [p for p in sys.path if os.path.abspath(p or os.getcwd()) != _SCRIPT_DIR]
             sys.stdout = sys.stderr
             for _p in reversed(SYS_PATHS):
                 if _p and _p not in sys.path:
@@ -220,11 +341,17 @@ def run_python_candidate(
                 if not hasattr(_module, ENTRYPOINT):
                     raise AttributeError(f"Candidate program does not define {{ENTRYPOINT!r}}")
                 _value = getattr(_module, ENTRYPOINT)(*_args, **_kwargs)
-                with open(OUTPUT_PATH, "w", encoding="utf-8") as _fh:
-                    json.dump({{"ok": True, "value": _value}}, _fh, allow_nan=True)
+                try:
+                    _data = pickle.dumps({{"ok": True, "value": _value}}, protocol={_RESULT_PICKLE_PROTOCOL})
+                except Exception as _exc:
+                    raise TypeError(f"Candidate result cannot be pickled: {{_exc}}") from _exc
             except Exception as _exc:
-                with open(OUTPUT_PATH, "w", encoding="utf-8") as _fh:
-                    json.dump({{"ok": False, "error": str(_exc), "traceback": traceback.format_exc()}}, _fh, allow_nan=True)
+                _data = pickle.dumps(
+                    {{"ok": False, "error": str(_exc), "traceback": traceback.format_exc()}},
+                    protocol={_RESULT_PICKLE_PROTOCOL},
+                )
+            with open(OUTPUT_PATH, "wb") as _fh:
+                _fh.write(_data)
             """)
         temp_file.write(runner_code)
 
@@ -257,14 +384,7 @@ def run_python_candidate(
             sys.stderr.write(stdout_bytes.decode("utf-8", errors="replace"))
 
         if os.path.exists(output_path):
-            with open(output_path, "r", encoding="utf-8") as fh:
-                payload = json.load(fh)
-            if payload.get("ok"):
-                return payload["value"]
-            raise _CandidateExecutionError(
-                payload.get("error") or "Candidate execution failed",
-                candidate_traceback=payload.get("traceback"),
-            )
+            return _load_candidate_result(output_path, trusted_roots=trusted_roots)
 
         if process.returncode != 0:
             err_text = stderr_bytes.decode("utf-8", errors="replace").strip()[-2000:]

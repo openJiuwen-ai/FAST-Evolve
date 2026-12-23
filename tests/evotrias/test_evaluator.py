@@ -307,9 +307,77 @@ def test_run_python_candidate_never_unpickles_candidate_output(tmp_path: Path):
         ) % payload,
     )
 
-    with pytest.raises(_CandidateExecutionError, match="not JSON serializable"):
+    with pytest.raises(_CandidateExecutionError, match="refusing to unpickle"):
         run_python_candidate(candidate, entrypoint="solve", timeout=10.0)
     assert not marker.exists()
+
+
+def test_run_python_candidate_returns_numpy_arrays_and_scalars(tmp_path: Path):
+    np = pytest.importorskip("numpy")
+    candidate = _write_candidate(
+        tmp_path / "numpy_solution.py",
+        (
+            "import numpy as np\n"
+            "def solve():\n"
+            "    return np.arange(6, dtype=np.float64).reshape(2, 3), np.float64(1.5), {'mask': np.array([True, False])}\n"
+        ),
+    )
+
+    matrix, scalar, mapping = run_python_candidate(candidate, entrypoint="solve", timeout=10.0)
+    assert isinstance(matrix, np.ndarray)
+    assert matrix.shape == (2, 3)
+    assert matrix.tolist() == [[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]]
+    assert isinstance(scalar, np.float64)
+    assert float(scalar) == pytest.approx(1.5)
+    assert mapping["mask"].tolist() == [True, False]
+
+
+def test_run_python_candidate_returns_objects_from_trusted_extra_paths(tmp_path: Path):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "helper_types.py").write_text(
+        (
+            "class Box:\n"
+            "    def __init__(self, value):\n"
+            "        self.value = value\n"
+            "\n"
+            "    def doubled(self):\n"
+            "        return self.value * 2\n"
+        ),
+        encoding="utf-8",
+    )
+    candidate = _write_candidate(
+        tmp_path / "custom_solution.py",
+        "import helper_types\n\ndef solve():\n    return helper_types.Box(21)\n",
+    )
+
+    value = run_python_candidate(candidate, entrypoint="solve", timeout=10.0, extra_sys_paths=[assets])
+    assert type(value).__module__ == "helper_types"
+    assert value.value == 21
+    assert value.doubled() == 42
+
+
+def test_run_python_candidate_rejects_candidate_defined_classes(tmp_path: Path):
+    candidate = _write_candidate(
+        tmp_path / "local_class.py",
+        "class Local:\n    pass\n\ndef solve():\n    return Local()\n",
+    )
+
+    with pytest.raises(_CandidateExecutionError, match="cannot be pickled"):
+        run_python_candidate(candidate, entrypoint="solve", timeout=10.0)
+
+
+def test_run_python_candidate_rejects_classes_from_untrusted_modules(tmp_path: Path):
+    candidate_dir = tmp_path / "candidate"
+    candidate_dir.mkdir()
+    (candidate_dir / "untrusted_helper.py").write_text("class Box:\n    pass\n", encoding="utf-8")
+    candidate = _write_candidate(
+        candidate_dir / "solution.py",
+        "import untrusted_helper\n\ndef solve():\n    return untrusted_helper.Box()\n",
+    )
+
+    with pytest.raises(_CandidateExecutionError, match="refusing to unpickle"):
+        run_python_candidate(candidate, entrypoint="solve", timeout=10.0)
 
 
 def _pid_alive(pid: int) -> bool:
