@@ -8,6 +8,7 @@ import re
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -17,16 +18,18 @@ from evotrias.db import paths
 from evotrias.db.attempts import Attempts
 from evotrias.db.config import Config
 from evotrias.db.task_contexts import TaskContexts
+from evotrias.evaluator import EvalResult
 from evotrias.evolve_ctrl import controller as ctrl
 from evotrias.evolve_ctrl.success_pool import SuccessPool
 from evotrias.sdk.types import (
     Candidate,
-    EvaluationResult,
     EvolutionContext,
     InspirationConfig,
     ParentSelectionConfig,
     Phase,
     RunConfig,
+    _check_dict,
+    _check_float,
     _check_int,
 )
 from evotrias.utils.filelock import blocking_filelock
@@ -119,6 +122,39 @@ def _run_config_from_db(db_config: Config) -> RunConfig:
             T_end=insp.T_end,
         ),
     )
+
+
+def _verification_result(result: EvalResult) -> dict[str, Any]:
+    """Validate the caller's result and snapshot it for the attempt log."""
+    if not isinstance(result, EvalResult):
+        raise TypeError(f"result must be EvalResult, got {type(result).__name__}")
+    status, fitness = result.status, result.fitness
+    if not isinstance(status, str):
+        raise TypeError(f"status must be str, got {type(status).__name__}")
+    if status == "success":
+        if fitness is None:
+            raise ValueError("fitness is required for success")
+        fitness = _check_float("fitness", fitness)
+    elif status == "failure":
+        if fitness is not None:
+            raise ValueError("fitness must be None for failure")
+    else:
+        raise ValueError(f"status must be 'success' or 'failure', got {status!r}")
+
+    misc = _check_dict("misc", result.misc)
+    summary = misc.get("summary", "")
+    if not isinstance(summary, str):
+        raise TypeError("misc.summary must be str")
+    verification = {
+        "status": status,
+        "fitness": fitness,
+        "metrics": _check_dict("metrics", result.metrics),
+        "misc": misc,
+        "summary": summary,
+    }
+    if result.profile is not None:
+        verification["profile"] = _check_dict("profile", result.profile)
+    return verification
 
 
 def _to_candidate(data: dict[str, Any], id_key: str) -> Candidate:
@@ -241,12 +277,12 @@ class EvolutionRun:
         inspirations = tuple(_to_candidate(item, "inspiration_id") for item in insps)
         return EvolutionContext(task_id=tid, phase=phase, parent=parent, inspirations=inspirations)
 
-    def record_attempt(self, task_id: int, attempt_id: int, result: EvaluationResult) -> None:
+    def record_attempt(self, task_id: int, attempt_id: int, result: EvalResult, *, artifact_ref: Any = None) -> None:
         """Persist one attempt; the first valid success enters the success pool immediately."""
         tid = self._validate_task_id(task_id)
         aid = _check_int("attempt_id", attempt_id, min_value=1)
-        if not isinstance(result, EvaluationResult):
-            raise TypeError(f"result must be EvaluationResult, got {type(result).__name__}")
+        verification = _verification_result(result)
+        artifact_ref = deepcopy(artifact_ref)
         key = _task_key(tid)
         attempt_key = _attempt_key(aid)
 
@@ -267,14 +303,8 @@ class EvolutionRun:
                 self._run_id,
                 key,
                 attempt_key,
-                artifact_ref=result.artifact_ref,
-                verification_result={
-                    "status": result.status,
-                    "fitness": result.fitness,
-                    "metrics": result.metrics,
-                    "summary": result.summary,
-                    "extra": result.extra,
-                },
+                artifact_ref=artifact_ref,
+                verification_result=verification,
                 context=context,
                 pool=pool,
                 attempts=attempts,

@@ -9,9 +9,9 @@ from dataclasses import FrozenInstanceError, replace
 import pytest
 
 import evotrias.sdk as sdk
+from evotrias.evaluator import EvalResult
 from evotrias.sdk import (
     Candidate,
-    EvaluationResult,
     EvolutionContext,
     EvolutionController,
     EvolutionRun,
@@ -25,7 +25,7 @@ def test_public_exports():
     expected = {
         "AttemptStatus",
         "Candidate",
-        "EvaluationResult",
+        "EvalResult",
         "EvolutionContext",
         "EvolutionController",
         "EvolutionRun",
@@ -34,6 +34,7 @@ def test_public_exports():
         "Phase",
         "RunConfig",
     }
+    assert sdk.EvalResult is EvalResult
     assert set(sdk.__all__) == expected
     for name in expected:
         assert hasattr(sdk, name)
@@ -102,7 +103,9 @@ def test_run_config_budget_and_root_validation():
 
 def test_parent_selection_config_validation():
     # Accepting int as float and disabling exploration with (0, 0).
-    cfg = ParentSelectionConfig(tau_start=4, tau_end=2, c_local_start=0, c_local_end=0, p_exploit=1, quality_bonus_strength=0)
+    cfg = ParentSelectionConfig(
+        tau_start=4, tau_end=2, c_local_start=0, c_local_end=0, p_exploit=1, quality_bonus_strength=0
+    )
     assert cfg.tau_start == 4.0
     assert cfg.c_local_start == 0.0 and cfg.c_local_end == 0.0
 
@@ -149,35 +152,6 @@ def test_inspiration_config_validation():
         InspirationConfig(p_migrate=1.2)
     with pytest.raises(ValueError):
         InspirationConfig(T_start=0.0)
-
-
-def test_evaluation_result_validation_and_deep_copy():
-    metrics = {"nested": [1, 2]}
-    ref = {"bucket": "b", "key": "k"}
-    res = EvaluationResult(status="success", fitness=-3, artifact_ref=ref, metrics=metrics, summary="ok")
-    assert res.fitness == -3.0
-
-    # Mutating caller dicts must not leak into frozen result.
-    metrics["nested"].append(3)
-    ref["key"] = "mutated"
-    assert res.metrics == {"nested": [1, 2]}
-    assert res.artifact_ref == {"bucket": "b", "key": "k"}
-
-    # Zero fitness and empty/None artifact_ref are valid for success and failure.
-    assert EvaluationResult(status="success", fitness=0, artifact_ref=None).fitness == 0.0
-    assert EvaluationResult(status="success", fitness=1.0, artifact_ref="").artifact_ref == ""
-    assert EvaluationResult(status="failure", artifact_ref={"err": "oom"}).artifact_ref == {"err": "oom"}
-
-    with pytest.raises(ValueError):
-        EvaluationResult(status="success")  # missing fitness
-    with pytest.raises(ValueError):
-        EvaluationResult(status="other", fitness=1.0)  # type: ignore[arg-type]
-    with pytest.raises(TypeError):
-        EvaluationResult(status="success", fitness=True)  # type: ignore[arg-type]
-    with pytest.raises(ValueError):
-        EvaluationResult(status="success", fitness=math.nan)
-    with pytest.raises(TypeError):
-        EvaluationResult(status="failure", metrics={1: "bad"})  # type: ignore[dict-item]
 
 
 def test_output_dataclasses_copy_containers():

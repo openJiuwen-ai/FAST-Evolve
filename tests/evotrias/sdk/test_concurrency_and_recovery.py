@@ -9,7 +9,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from evotrias.sdk import EvaluationResult, EvolutionController, RunConfig
+from evotrias.sdk import EvalResult, EvolutionController, RunConfig
 
 
 def _run_workers(scripts: list[str]) -> list[dict]:
@@ -60,10 +60,10 @@ def test_multiprocess_competing_success_attempts_single_winner(tmp_path: Path):
         "\n".join(
             [
                 "import json",
-                "from evotrias.sdk import EvaluationResult, EvolutionController",
+                "from evotrias.sdk import EvalResult, EvolutionController",
                 f"run = EvolutionController({str(tmp_path)!r}).open_run('attempt_race')",
                 "try:",
-                f"    run.record_attempt(1, {i + 1}, EvaluationResult(status='success', fitness={10.0 * (i + 1)}, artifact_ref='a:{i + 1}'))",
+                f"    run.record_attempt(1, {i + 1}, EvalResult.ok({10.0 * (i + 1)}), artifact_ref='a:{i + 1}')",
                 f"    print(json.dumps({{'status': 'ok', 'attempt_id': {i + 1}, 'fitness': {10.0 * (i + 1)}}}))",
                 "except RuntimeError:",
                 f"    print(json.dumps({{'status': 'rejected', 'attempt_id': {i + 1}, 'fitness': {10.0 * (i + 1)}}}))",
@@ -91,12 +91,12 @@ def test_multiprocess_independent_workers_full_run(tmp_path: Path):
 
     def worker_script(task_id: int) -> str:
         return (
-            "import json; from evotrias.sdk import EvaluationResult, EvolutionController; "
+            "import json; from evotrias.sdk import EvalResult, EvolutionController; "
             f"run = EvolutionController({str(tmp_path)!r}).open_run('parallel'); "
             f"ctx = run.select_context({task_id}); "
             "base = 0.0 if ctx.parent is None else ctx.parent.fitness; "
             f"fitness = base + {task_id}; "
-            f"run.record_attempt({task_id}, 1, EvaluationResult(status='success', fitness=fitness, artifact_ref='task:{task_id}')); "
+            f"run.record_attempt({task_id}, 1, EvalResult.ok(fitness), artifact_ref='task:{task_id}'); "
             f"run.finish_task({task_id}); "
             f"print(json.dumps({{'task_id': {task_id}, 'fitness': fitness}}))"
         )
@@ -118,7 +118,7 @@ def test_multithread_concurrent_writes(tmp_path: Path):
         run = ctrl.open_run("threaded")
         ctx = run.select_context(task_id)
         score = (0.0 if ctx.parent is None else ctx.parent.fitness) + task_id
-        run.record_attempt(task_id, 1, EvaluationResult(status="success", fitness=score, artifact_ref=f"t:{task_id}"))
+        run.record_attempt(task_id, 1, EvalResult.ok(score), artifact_ref=f"t:{task_id}")
         run.finish_task(task_id)
         return score
 
@@ -137,26 +137,26 @@ def test_crash_recovery_sequence(tmp_path: Path):
 
     for tid in (1, 2):
         run.select_context(tid)
-        run.record_attempt(tid, 1, EvaluationResult(status="success", fitness=float(tid), artifact_ref=f"r{tid}"))
+        run.record_attempt(tid, 1, EvalResult.ok(float(tid)), artifact_ref=f"r{tid}")
         run.finish_task(tid)
 
     # Task 3 selected context, then crashed before recording.
     ctx3_before = run.select_context(3)
     # Task 4 failed once, then crashed before retry.
     run.select_context(4)
-    run.record_attempt(4, 1, EvaluationResult(status="failure"))
+    run.record_attempt(4, 1, EvalResult.fail("invalid"))
     # Task 5 succeeded, then crashed before caller observed return / before finish_task.
     run.select_context(5)
-    pending_res = EvaluationResult(status="success", fitness=99.0, artifact_ref="r5")
-    run.record_attempt(5, 1, pending_res)
+    pending_res = EvalResult.ok(99.0)
+    run.record_attempt(5, 1, pending_res, artifact_ref="r5")
 
     reopened = EvolutionController(tmp_path).open_run("recover")
     assert reopened.select_context(3) == ctx3_before
-    reopened.record_attempt(4, 2, EvaluationResult(status="success", fitness=50.0, artifact_ref="r4"))
+    reopened.record_attempt(4, 2, EvalResult.ok(50.0), artifact_ref="r4")
     reopened.finish_task(4)
     # Task 5 already recorded attempt 1 before crash -> duplicate raises, finish_task completes it idempotently.
     try:
-        reopened.record_attempt(5, 1, pending_res)
+        reopened.record_attempt(5, 1, pending_res, artifact_ref="r5")
     except RuntimeError:
         pass
     else:
@@ -171,11 +171,11 @@ def test_crash_recovery_sequence(tmp_path: Path):
 def test_sdk_import_has_no_heavy_runtime_dependencies(tmp_path: Path):
     code = (
         "import sys; "
-        "from evotrias.sdk import EvolutionController, RunConfig, EvaluationResult; "
+        "from evotrias.sdk import EvolutionController, RunConfig, EvalResult; "
         f"c = EvolutionController({str(tmp_path)!r}); "
         "r = c.create_run('dep_check', RunConfig(max_total_tasks=2, lineage_root_number=1)); "
         "r.select_context(1); "
-        "r.record_attempt(1, 1, EvaluationResult(status='success', fitness=1.0, artifact_ref='x')); "
+        "r.record_attempt(1, 1, EvalResult.ok(1.0), artifact_ref='x'); "
         "r.finish_task(1); "
         "assert r.get_best().task_id == 1; "
         "heavy = sorted(m for m in sys.modules if m.split('.')[0] in {'fastmcp', 'textual', 'jinja2', 'ruamel'}); "

@@ -147,36 +147,6 @@ class RunConfig:
 
 
 @dataclass(frozen=True)
-class EvaluationResult:
-    """Caller-supplied outcome for a single attempt."""
-
-    status: AttemptStatus
-    fitness: float | None = None
-    artifact_ref: Any = None
-    metrics: dict[str, Any] = field(default_factory=dict)
-    summary: str = ""
-    extra: dict[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.status, str):
-            raise TypeError(f"status must be str, got {type(self.status).__name__}")
-        if self.status not in ("success", "failure"):
-            raise ValueError(f"status must be 'success' or 'failure', got {self.status!r}")
-        if self.status == "success":
-            if self.fitness is None:
-                raise ValueError("fitness is required when status == 'success'")
-            fitness: float | None = _check_float("fitness", self.fitness)
-        else:
-            fitness = None if self.fitness is None else _check_float("fitness", self.fitness)
-        if not isinstance(self.summary, str):
-            raise TypeError(f"summary must be str, got {type(self.summary).__name__}")
-        object.__setattr__(self, "fitness", fitness)
-        object.__setattr__(self, "artifact_ref", deepcopy(self.artifact_ref))
-        object.__setattr__(self, "metrics", _check_dict("metrics", self.metrics))
-        object.__setattr__(self, "extra", _check_dict("extra", self.extra))
-
-
-@dataclass(frozen=True)
 class Candidate:
     """One candidate stored in the success pool."""
 

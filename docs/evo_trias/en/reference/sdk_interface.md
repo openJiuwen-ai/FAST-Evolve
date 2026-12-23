@@ -22,7 +22,7 @@ Load from multiple workers / after restart
 
 Single-task lifecycle
   select_context(task_id)
-    ─► generate artifact & evaluate ─► record_attempt(task_id, attempt_id, EvaluationResult(...))
+    ─► generate artifact & evaluate ─► record_attempt(task_id, attempt_id, result, artifact_ref=ref)
                                          ├─ status == "success": first success enters pool; further attempts rejected
                                          └─ status == "failure": increment attempt_id to retry, or give up
     ─► finish_task(task_id) (must be called explicitly on success, failure, or timeout)
@@ -39,7 +39,7 @@ Query current best
 | [`EvolutionController.create_run(run_id, config)`](#evolutioncontrollercreate_run) | Create a new run and lock its configuration |
 | [`EvolutionController.open_run(run_id)`](#evolutioncontrolleropen_run) | Open an existing run and restore its configuration and state |
 | [`EvolutionRun.select_context(task_id)`](#evolutionrunselect_context) | Register a task and select its parent and inspirations in one step |
-| [`EvolutionRun.record_attempt(task_id, attempt_id, result)`](#evolutionrunrecord_attempt) | Record a single evaluation result; the first valid success enters the pool |
+| [`EvolutionRun.record_attempt(task_id, attempt_id, result, *, artifact_ref=None)`](#evolutionrunrecord_attempt) | Record a single evaluation result; the first valid success enters the pool |
 | [`EvolutionRun.finish_task(task_id)`](#evolutionrunfinish_task) | Explicitly mark a task finished and advance the root-phase barrier |
 | [`EvolutionRun.get_best()`](#evolutionrunget_best) | Query the best candidate among finished tasks |
 
@@ -155,7 +155,9 @@ Registers a task and selects its parent and inspiration candidates in one step. 
 EvolutionRun.record_attempt(
     task_id: int,
     attempt_id: int,
-    result: EvaluationResult,
+    result: EvalResult,
+    *,
+    artifact_ref: Any = None,
 ) -> None
 ```
 
@@ -167,14 +169,15 @@ Records a single evaluation attempt. Each task supports only one **valid success
 | --- | --- | :---: | --- | --- |
 | `task_id` | `int` | ✓ | — | Task ID, positive integer in `1 .. max_total_tasks` |
 | `attempt_id` | `int` | ✓ | — | Per-task positive integer attempt ID; no retry limit; gaps and out-of-order IDs allowed |
-| `result` | [`EvaluationResult`](#evaluationresult) | ✓ | — | Evaluation result object |
+| `result` | [`EvalResult`](#evalresult) | ✓ | — | Standard evaluation result |
+| `artifact_ref` | `Any` | ✗ | `None` | Keyword-only, JSON-serializable reference to a caller-managed artifact, such as a path, URI, or dict |
 
 **Returns**: `None`.
 
 **Raises**
 
-- `TypeError`: `task_id`/`attempt_id` is not `int`, `result` is not `EvaluationResult`, or payload content (such as `artifact_ref`) is not JSON-serializable when writing to disk.
-- `ValueError`: `task_id` out of budget or `attempt_id <= 0`.
+- `TypeError`: an ID is not an integer, `result` is not an `EvalResult`, a result field has the wrong type, or the payload is not JSON-serializable.
+- `ValueError`: `task_id` is out of range, `attempt_id <= 0`, the status is invalid, or the fitness is invalid for that status.
 - `RuntimeError`:
   - duplicate recording for the same `(task_id, attempt_id)`;
   - task has already been finished via `finish_task()`;
@@ -236,7 +239,7 @@ Read-only lookup returning the candidate with the highest `fitness` among curren
 
 ## Data Structures
 
-All 6 public data structures are frozen dataclasses (`@dataclass(frozen=True)`). Nested `dict`/`list` containers in inputs and outputs are recursively deep-copied so mutating returned containers never affects internal SDK state.
+All public data structures except `EvalResult` are frozen dataclasses. `record_attempt()` validates the result and deep-copies it and the artifact reference so later changes cannot affect saved records.
 
 Numeric validation rules:
 - Fields typed as `int` are strictly validated (rejecting `bool`, floats, strings, and `None`).
@@ -280,18 +283,17 @@ Same-lineage local Boltzmann sampling and cross-lineage elite migration paramete
 | `T_start` | `float` | `1.5` | `> 0` | Initial Boltzmann sampling temperature |
 | `T_end` | `float` | `0.5` | `> 0` | Final Boltzmann sampling temperature, exponentially annealed with progress |
 
-### `EvaluationResult`
+### `EvalResult`
 
-Single evaluation outcome passed to `record_attempt()`.
+`evotrias.sdk` re-exports `evotrias.evaluator.EvalResult`. Pass the evaluator's return value directly or use `EvalResult.ok(fitness, ...)` or `EvalResult.fail(error, ...)`. The latter stores the error in `misc["error"]`.
 
-| Field | Type | Required | Default | Constraints & Description |
+| Field | Type | Required | Default | Constraints |
 | --- | --- | :---: | --- | --- |
-| `status` | `AttemptStatus` | ✓ | — | `"success"` or `"failure"` |
-| `fitness` | `float \| None` | ✗ | `None` | Fitness score, **higher is better** (`0` and negative values allowed); finite number required when `status="success"`, optional on `"failure"` |
-| `artifact_ref` | `Any` | ✗ | `None` | Caller-managed artifact reference (e.g. path, URI, dict, or `None`); no type/non-empty check, passed through verbatim |
-| `metrics` | `dict[str, Any]` | ✗ | `{}` | Evaluation metrics dictionary; keys must be `str` |
-| `summary` | `str` | ✗ | `""` | Evaluation summary text |
-| `extra` | `dict[str, Any]` | ✗ | `{}` | Additional evaluation fields; keys must be `str` |
+| `status` | `str` | ✓ | — | `"success"` or `"failure"` |
+| `fitness` | `float \| None` | ✗ | `None` | Higher is better. Success requires a finite number, including zero or negative values. Failure requires `None` |
+| `metrics` | `dict[str, Any]` | ✗ | `{}` | Evaluation metrics |
+| `misc` | `dict[str, Any]` | ✗ | `{}` | Additional information; use `misc["summary"]` for an optional string summary |
+| `profile` | `dict[str, Any] \| None` | ✗ | `None` | Optional candidate features; the success pool falls back to `metrics` |
 
 ### `EvolutionContext`
 
@@ -324,7 +326,7 @@ A candidate stored in the success pool, shared across `EvolutionContext.parent`,
 The following example strips away business-specific logic; caller-supplied parts are marked with `...` and annotated with their responsibilities:
 
 ```python
-from evotrias.sdk import EvaluationResult, EvolutionController, RunConfig
+from evotrias.sdk import EvalResult, EvolutionController, RunConfig
 
 workspace = ...            # Caller provides: path to an existing workspace directory
 run_id = ...               # Caller provides: unique run identifier within the workspace
@@ -347,21 +349,12 @@ for task_id in range(1, max_total_tasks + 1):
         # Caller provides: generate an artifact from ctx.parent & ctx.inspirations and store it persistently
         artifact_ref = ...  # Caller provides: any managed reference locating this artifact
 
-        # Caller provides: evaluate the artifact, producing status, fitness (higher is better), and optional metrics
-        status = ...   # "success" or "failure"
-        fitness = ...  # required finite number on success; may be None on failure
-        metrics = ...  # JSON-serializable metrics dict, or {} when none
-
-        result = EvaluationResult(
-            status=status,
-            fitness=fitness,
-            artifact_ref=artifact_ref,
-            metrics=metrics,
-        )
-        run.record_attempt(task_id, attempt_id, result)
+        # The caller's evaluator returns EvalResult.ok(fitness) or EvalResult.fail(error)
+        result: EvalResult = evaluate(artifact_ref)
+        run.record_attempt(task_id, attempt_id, result, artifact_ref=artifact_ref)
 
         # First valid success enters the pool; no further attempts are accepted for this task
-        if status == "success":
+        if result.status == "success":
             break
 
         # Caller decides whether to retry; break out and finish the task on timeout or abandonment
@@ -385,7 +378,7 @@ if best is not None:
 In multi-process parallel scheduling, the coordinator handles `create_run()` and `task_id` assignment, while each independent worker process opens the run with the same `workspace` and `run_id` and writes concurrently:
 
 ```python
-from evotrias.sdk import EvaluationResult, EvolutionController
+from evotrias.sdk import EvalResult, EvolutionController
 
 
 def worker_run_task(workspace: str, run_id: str, task_id: int) -> None:
@@ -393,12 +386,8 @@ def worker_run_task(workspace: str, run_id: str, task_id: int) -> None:
     ctx = run.select_context(task_id)
 
     # Artifact generation and evaluation run outside the SDK lock to avoid blocking other workers
-    artifact_ref, status, fitness, metrics = ...  # Caller-implemented
-
-    run.record_attempt(
-        task_id,
-        1,
-        EvaluationResult(status=status, fitness=fitness, artifact_ref=artifact_ref, metrics=metrics),
-    )
+    artifact_ref = generate(ctx)
+    result: EvalResult = evaluate(artifact_ref)
+    run.record_attempt(task_id, 1, result, artifact_ref=artifact_ref)
     run.finish_task(task_id)
 ```

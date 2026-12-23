@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from evotrias.sdk import (
-    EvaluationResult,
+    EvalResult,
     EvolutionController,
     InspirationConfig,
     ParentSelectionConfig,
@@ -119,13 +119,13 @@ def test_full_evolution_loop_and_root_barrier(tmp_path: Path):
     assert ctx2.phase == "root" and ctx2.parent is None and ctx2.inspirations == ()
 
     # Task 1 fails first, then succeeds; task 2 times out without attempts.
-    assert run.record_attempt(1, 1, EvaluationResult(status="failure", artifact_ref="failed_ref")) is None
+    assert run.record_attempt(1, 1, EvalResult.fail("invalid"), artifact_ref="failed_ref") is None
     assert run.get_best() is None
-    assert run.record_attempt(1, 2, EvaluationResult(status="success", fitness=10, artifact_ref="art:1")) is None
+    assert run.record_attempt(1, 2, EvalResult.ok(10), artifact_ref="art:1") is None
 
     # Task 1 succeeded, so new attempts are rejected even before finish_task.
     with pytest.raises(RuntimeError, match="already succeeded"):
-        run.record_attempt(1, 3, EvaluationResult(status="success", fitness=99, artifact_ref="art:1b"))
+        run.record_attempt(1, 3, EvalResult.ok(99), artifact_ref="art:1b")
 
     # Per RFC, get_best only considers finished tasks.
     assert run.get_best() is None
@@ -153,7 +153,7 @@ def test_full_evolution_loop_and_root_barrier(tmp_path: Path):
     # Repeated select_context returns cached context.
     assert run.select_context(3) == ctx3
 
-    run.record_attempt(3, 1, EvaluationResult(status="success", fitness=12, artifact_ref={"id": 3}))
+    run.record_attempt(3, 1, EvalResult.ok(12), artifact_ref={"id": 3})
     # Task 3 not finished yet -> get_best still returns task 1.
     assert run.get_best().task_id == 1  # type: ignore[union-attr]
     run.finish_task(3)
@@ -192,7 +192,7 @@ def test_all_roots_empty_allows_evolution_from_scratch(tmp_path: Path):
     ctx4 = run.select_context(4)
     assert ctx4.parent is None
 
-    run.record_attempt(3, 1, EvaluationResult(status="success", fitness=5.0, artifact_ref="r3"))
+    run.record_attempt(3, 1, EvalResult.ok(5.0), artifact_ref="r3")
     run.finish_task(3)
     assert run.select_context(4) == ctx4
     assert run.get_best().task_id == 3  # type: ignore[union-attr]
@@ -202,43 +202,103 @@ def test_record_attempt_duplicate_and_call_order(tmp_path: Path):
     ctrl = EvolutionController(tmp_path)
     run = ctrl.create_run("attempts", RunConfig(max_total_tasks=3, lineage_root_number=2))
 
-    # Non-EvaluationResult rejected.
+    # Non-EvalResult rejected.
     with pytest.raises(TypeError):
         run.record_attempt(1, 1, {"status": "failure"})  # type: ignore[arg-type]
 
     # Invalid task_id / attempt_id.
     with pytest.raises(TypeError):
-        run.record_attempt(True, 1, EvaluationResult(status="failure"))  # type: ignore[arg-type]
+        run.record_attempt(True, 1, EvalResult.fail("invalid"))  # type: ignore[arg-type]
     with pytest.raises(ValueError):
-        run.record_attempt(4, 1, EvaluationResult(status="failure"))
+        run.record_attempt(4, 1, EvalResult.fail("invalid"))
     with pytest.raises(TypeError):
-        run.record_attempt(1, True, EvaluationResult(status="failure"))  # type: ignore[arg-type]
+        run.record_attempt(1, True, EvalResult.fail("invalid"))  # type: ignore[arg-type]
     with pytest.raises(ValueError):
-        run.record_attempt(1, 0, EvaluationResult(status="failure"))
+        run.record_attempt(1, 0, EvalResult.fail("invalid"))
 
     # Recording before select_context raises RuntimeError.
     with pytest.raises(RuntimeError, match="select_context"):
-        run.record_attempt(1, 1, EvaluationResult(status="failure"))
+        run.record_attempt(1, 1, EvalResult.fail("invalid"))
 
     run.select_context(1)
-    fail_res = EvaluationResult(status="failure", artifact_ref={"log": "l1"}, metrics={"step": 1})
-    ok_res = EvaluationResult(status="success", fitness=80, artifact_ref="v2", metrics={"acc": 0.8})
+    fail_res = EvalResult.fail("invalid", metrics={"step": 1})
+    ok_res = EvalResult.ok(80, metrics={"acc": 0.8})
 
-    run.record_attempt(1, 1, fail_res)
+    run.record_attempt(1, 1, fail_res, artifact_ref={"log": "l1"})
     # Duplicate (task_id, attempt_id) always raises RuntimeError per RFC.
     with pytest.raises(RuntimeError, match="already recorded"):
-        run.record_attempt(1, 1, EvaluationResult(status="failure", artifact_ref={"log": "l1"}, metrics={"step": 1}))
+        run.record_attempt(1, 1, fail_res, artifact_ref={"log": "l1"})
     with pytest.raises(RuntimeError, match="already recorded"):
-        run.record_attempt(1, 1, EvaluationResult(status="failure", artifact_ref={"log": "l2"}))
+        run.record_attempt(1, 1, EvalResult.fail("invalid"), artifact_ref={"log": "l2"})
 
-    run.record_attempt(1, 2, ok_res)
+    run.record_attempt(1, 2, ok_res, artifact_ref="v2")
     run.finish_task(1)
 
     # Duplicate attempt or new attempt after finish raises RuntimeError.
     with pytest.raises(RuntimeError, match="already recorded"):
-        run.record_attempt(1, 2, EvaluationResult(status="success", fitness=80.0, artifact_ref="v2", metrics={"acc": 0.8}))
+        run.record_attempt(1, 2, ok_res, artifact_ref="v2")
     with pytest.raises(RuntimeError, match="already finished"):
-        run.record_attempt(1, 3, EvaluationResult(status="failure"))
+        run.record_attempt(1, 3, EvalResult.fail("invalid"))
+
+
+@pytest.mark.parametrize(
+    ("result", "error"),
+    [
+        (EvalResult("unknown"), ValueError),
+        (EvalResult("success"), ValueError),
+        (EvalResult("success", True), TypeError),
+        (EvalResult("success", float("nan")), ValueError),
+        (EvalResult("success", float("inf")), ValueError),
+        (EvalResult("failure", 0.0), ValueError),
+        (EvalResult.ok(1, misc={"summary": 123}), TypeError),
+    ],
+)
+def test_invalid_result_does_not_consume_attempt(tmp_path: Path, result: EvalResult, error: type[Exception]):
+    run = EvolutionController(tmp_path).create_run("invalid", RunConfig(1, 1))
+    run.select_context(1)
+    with pytest.raises(error):
+        run.record_attempt(1, 1, result)
+    run.record_attempt(1, 1, EvalResult.ok(0))
+    run.finish_task(1)
+    best = run.get_best()
+    assert best is not None and best.fitness == 0 and best.artifact_ref is None
+
+
+@pytest.mark.parametrize("field", ["metrics", "misc", "profile"])
+def test_record_attempt_revalidates_mutated_result(tmp_path: Path, field: str):
+    run = EvolutionController(tmp_path).create_run("mutated", RunConfig(1, 1))
+    run.select_context(1)
+    result = EvalResult.ok(1)
+    for invalid in ([], {1: "bad"}):
+        setattr(result, field, invalid)
+        with pytest.raises(TypeError, match=field):
+            run.record_attempt(1, 1, result)
+
+
+def test_record_attempt_preserves_evaluator_fields(tmp_path: Path):
+    ctrl = EvolutionController(tmp_path)
+    run = ctrl.create_run("results", RunConfig(1, 1))
+    run.select_context(1)
+    run.record_attempt(1, 1, EvalResult.fail("timeout", traceback_text="trace"))
+    ref = {"key": "solution"}
+    result = EvalResult.ok(-3, metrics={"steps": [1]}, misc={"summary": "done", "cost": 2}, profile={"size": 7})
+    run.record_attempt(1, 2, result, artifact_ref=ref)
+    result.metrics["steps"].append(2)
+    ref["key"] = "changed"
+    run.finish_task(1)
+
+    log = tmp_path / ".evotrias" / "db" / "runs" / "results" / "attempts.jsonl"
+    failure, success = map(json.loads, log.read_text(encoding="utf-8").splitlines())
+    failed = failure["verification_result"]
+    assert failed["fitness"] is None and failed["misc"] == {"error": "timeout", "traceback": "trace"}
+    assert "profile" not in failed
+    saved = success["verification_result"]
+    assert saved["misc"] == {"summary": "done", "cost": 2}
+    assert saved["summary"] == success["sketch"] == "done"
+    assert saved["profile"] == {"size": 7}
+    best = ctrl.open_run("results").get_best()
+    assert best is not None and best.fitness == -3 and best.metrics == {"steps": [1]}
+    assert best.artifact_ref == {"key": "solution"}
 
 
 def test_artifact_ref_passthrough_and_non_serializable_error(tmp_path: Path):
@@ -252,7 +312,7 @@ def test_artifact_ref_passthrough_and_non_serializable_error(tmp_path: Path):
         (4, ""),
     ):
         run.select_context(tid)
-        run.record_attempt(tid, 1, EvaluationResult(status="success", fitness=float(tid), artifact_ref=ref))
+        run.record_attempt(tid, 1, EvalResult.ok(float(tid)), artifact_ref=ref)
         run.finish_task(tid)
 
     reopened = ctrl.open_run("refs")
@@ -263,9 +323,9 @@ def test_artifact_ref_passthrough_and_non_serializable_error(tmp_path: Path):
     run2 = ctrl.create_run("bad_ref", RunConfig(max_total_tasks=1, lineage_root_number=1))
     run2.select_context(1)
     with pytest.raises(TypeError):
-        run2.record_attempt(1, 1, EvaluationResult(status="success", fitness=1.0, artifact_ref=object()))
+        run2.record_attempt(1, 1, EvalResult.ok(1.0), artifact_ref=object())
     # Subsequent valid attempt still succeeds cleanly.
-    run2.record_attempt(1, 1, EvaluationResult(status="success", fitness=1.0, artifact_ref="ok"))
+    run2.record_attempt(1, 1, EvalResult.ok(1.0), artifact_ref="ok")
     run2.finish_task(1)
     assert run2.get_best().artifact_ref == "ok"  # type: ignore[union-attr]
 
@@ -277,8 +337,8 @@ def test_tie_breaking_follows_pool_entry_order_and_mutation_isolation(tmp_path: 
     run.select_context(1)
     run.select_context(2)
     # Task 2 enters pool first; task 1 enters second with same fitness, finishes first.
-    run.record_attempt(2, 1, EvaluationResult(status="success", fitness=50.0, artifact_ref={"v": 2}, metrics={"k": [1]}))
-    run.record_attempt(1, 1, EvaluationResult(status="success", fitness=50.0, artifact_ref={"v": 1}, metrics={"k": [2]}))
+    run.record_attempt(2, 1, EvalResult.ok(50.0, metrics={"k": [1]}), artifact_ref={"v": 2})
+    run.record_attempt(1, 1, EvalResult.ok(50.0, metrics={"k": [2]}), artifact_ref={"v": 1})
     run.finish_task(1)
     assert run.get_best().task_id == 1  # type: ignore[union-attr]
 
@@ -309,7 +369,7 @@ def test_persisted_state_uses_existing_db_stores_and_isolates_cwd(tmp_path: Path
     run = ctrl.create_run("custom", cfg)
     for tid in (1, 2):
         run.select_context(tid)
-        run.record_attempt(tid, 1, EvaluationResult(status="success", fitness=float(tid), artifact_ref=f"r{tid}"))
+        run.record_attempt(tid, 1, EvalResult.ok(float(tid)), artifact_ref=f"r{tid}")
         run.finish_task(tid)
     ctx3 = run.select_context(3)
     assert ctx3.phase == "evolution"

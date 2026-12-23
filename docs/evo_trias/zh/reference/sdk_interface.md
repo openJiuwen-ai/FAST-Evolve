@@ -23,7 +23,7 @@ EvoTrias Python SDK 在 `<workspace>/.evotrias/` 目录下维护谱系信息与�
 
 单个任务生命周期
   select_context(task_id)
-    ─► 生成产物并评测 ─► record_attempt(task_id, attempt_id, EvaluationResult(...))
+    ─► 生成产物并评测 ─► record_attempt(task_id, attempt_id, result, artifact_ref=ref)
                           ├─ status == "success"：首次成功即入池，不再接受新尝试
                           └─ status == "failure"：可递增 attempt_id 重试，或放弃
     ─► finish_task(task_id)（无论成功、失败或超时均须显式结束）
@@ -40,7 +40,7 @@ EvoTrias Python SDK 在 `<workspace>/.evotrias/` 目录下维护谱系信息与�
 | [`EvolutionController.create_run(run_id, config)`](#evolutioncontrollercreate_run) | 创建新运行并锁定配置 |
 | [`EvolutionController.open_run(run_id)`](#evolutioncontrolleropen_run) | 打开已有运行并恢复配置与状态 |
 | [`EvolutionRun.select_context(task_id)`](#evolutionrunselect_context) | 登记任务并一次性选定父代与灵感 |
-| [`EvolutionRun.record_attempt(task_id, attempt_id, result)`](#evolutionrunrecord_attempt) | 记录单次评测结果，首次有效成功即入池 |
+| [`EvolutionRun.record_attempt(task_id, attempt_id, result, *, artifact_ref=None)`](#evolutionrunrecord_attempt) | 记录单次评测结果，首次有效成功即入池 |
 | [`EvolutionRun.finish_task(task_id)`](#evolutionrunfinish_task) | 显式标记任务结束，推进根阶段屏障 |
 | [`EvolutionRun.get_best()`](#evolutionrunget_best) | 查询当前已结束任务中的最优候选 |
 
@@ -156,7 +156,9 @@ EvolutionRun.select_context(task_id: int) -> EvolutionContext
 EvolutionRun.record_attempt(
     task_id: int,
     attempt_id: int,
-    result: EvaluationResult,
+    result: EvalResult,
+    *,
+    artifact_ref: Any = None,
 ) -> None
 ```
 
@@ -168,14 +170,15 @@ EvolutionRun.record_attempt(
 | --- | --- | :---: | --- | --- |
 | `task_id` | `int` | ✓ | — | 任务编号，正整数，范围 `1 .. max_total_tasks` |
 | `attempt_id` | `int` | ✓ | — | 按任务独立编号的正整数，不设重试次数上限，允许跳号或乱序 |
-| `result` | [`EvaluationResult`](#evaluationresult) | ✓ | — | 评测结果对象 |
+| `result` | [`EvalResult`](#evalresult) | ✓ | — | 标准评测结果 |
+| `artifact_ref` | `Any` | ✗ | `None` | 仅限关键字传入。调用方托管的产物引用，如路径、URI 或字典，须可 JSON 序列化 |
 
 **返回值**：`None`。
 
 **异常**
 
-- `TypeError`：`task_id`/`attempt_id` 非 `int`、`result` 非 `EvaluationResult`，或 `artifact_ref` 等内容在 JSON 落盘时不可序列化。
-- `ValueError`：`task_id` 越界或 `attempt_id <= 0`。
+- `TypeError`：任务号或尝试号不是整数，`result` 不是 `EvalResult`，评测字段类型不符，或内容无法序列化为 JSON。
+- `ValueError`：`task_id` 越界、`attempt_id <= 0`、状态非法或分数不符合该状态的要求。
 - `RuntimeError`：
   - 同一 `(task_id, attempt_id)` 重复记录；
   - 任务已调用 `finish_task()` 结束；
@@ -237,7 +240,7 @@ EvolutionRun.get_best() -> Candidate | None
 
 ## 数据结构
 
-全部 6 个公开数据结构均为冻结数据类（`@dataclass(frozen=True)`）。输入与输出中的嵌套 `dict`/`list` 均做递归深拷贝，修改返回对象中的容器不会影响 SDK 内部状态。
+除 `EvalResult` 外，公开数据结构均为冻结数据类。`record_attempt()` 校验并深拷贝评测结果和产物引用，后续修改不会影响已保存的记录。
 
 数值校验规则：
 - 标为 `int` 的字段严格校验（拒绝 `bool`、浮点、字符串和 `None`）。
@@ -281,18 +284,17 @@ EvolutionRun.get_best() -> Candidate | None
 | `T_start` | `float` | `1.5` | `> 0` | Boltzmann 抽样初始温度 |
 | `T_end` | `float` | `0.5` | `> 0` | Boltzmann 抽样终止温度，随进度指数退火 |
 
-### `EvaluationResult`
+### `EvalResult`
 
-单次评测结果，传给 `record_attempt()`。
+`evotrias.sdk` 直接导出 `evotrias.evaluator.EvalResult`。可直接提交评测器的返回值，也可用 `EvalResult.ok(fitness, ...)` 或 `EvalResult.fail(error, ...)` 构造。失败原因保存在 `misc["error"]`。
 
 | 字段 | 类型 | 必填 | 默认值 | 约束与说明 |
 | --- | --- | :---: | --- | --- |
-| `status` | `AttemptStatus` | ✓ | — | `"success"` 或 `"failure"` |
-| `fitness` | `float \| None` | ✗ | `None` | 适应度分数，**越大越好**（允许 `0` 和负数）；`status="success"` 时必填有限数值，`failure` 时可选 |
-| `artifact_ref` | `Any` | ✗ | `None` | 调用方托管的产物引用（如路径、URI、字典或 `None`），SDK 不做类型/非空校验，原样透传 |
-| `metrics` | `dict[str, Any]` | ✗ | `{}` | 评测指标字典，键须为 `str` |
-| `summary` | `str` | ✗ | `""` | 评测摘要文本 |
-| `extra` | `dict[str, Any]` | ✗ | `{}` | 附加评测字段，键须为 `str` |
+| `status` | `str` | ✓ | — | `"success"` 或 `"failure"` |
+| `fitness` | `float \| None` | ✗ | `None` | 越大越好。成功时须为有限数值，允许零和负数；失败时必须为 `None` |
+| `metrics` | `dict[str, Any]` | ✗ | `{}` | 评测指标 |
+| `misc` | `dict[str, Any]` | ✗ | `{}` | 附加信息；可用 `misc["summary"]` 提供字符串摘要 |
+| `profile` | `dict[str, Any] \| None` | ✗ | `None` | 可选的候选特征，未提供时成功池使用 `metrics` |
 
 ### `EvolutionContext`
 
@@ -325,7 +327,7 @@ EvolutionRun.get_best() -> Candidate | None
 以下示例去除具体业务逻辑，调用方需自行实现的部分以 `...` 占位并标注职责：
 
 ```python
-from evotrias.sdk import EvaluationResult, EvolutionController, RunConfig
+from evotrias.sdk import EvalResult, EvolutionController, RunConfig
 
 workspace = ...            # 调用方提供：已存在的工作区目录路径
 run_id = ...               # 调用方提供：工作区内唯一的运行标识
@@ -348,21 +350,12 @@ for task_id in range(1, max_total_tasks + 1):
         # 调用方提供：基于 ctx.parent 与 ctx.inspirations 生成产物并持久化存储
         artifact_ref = ...  # 调用方提供：定位产物的任意托管引用
 
-        # 调用方提供：执行评估，产出状态、适应度（越大越好）与可选指标
-        status = ...   # "success" 或 "failure"
-        fitness = ...  # 成功时必填有限数值；失败时可为 None
-        metrics = ...  # 可 JSON 序列化的指标字典，无指标时传 {}
-
-        result = EvaluationResult(
-            status=status,
-            fitness=fitness,
-            artifact_ref=artifact_ref,
-            metrics=metrics,
-        )
-        run.record_attempt(task_id, attempt_id, result)
+        # 调用方评测产物，成功返回 EvalResult.ok(fitness)，失败返回 EvalResult.fail(error)
+        result: EvalResult = evaluate(artifact_ref)
+        run.record_attempt(task_id, attempt_id, result, artifact_ref=artifact_ref)
 
         # 首次有效成功即入池，之后该任务不再接受新尝试
-        if status == "success":
+        if result.status == "success":
             break
 
         # 调用方决定是否重试；超时或放弃时跳出循环并结束任务
@@ -386,7 +379,7 @@ if best is not None:
 在多进程并行调度场景下，协调进程负责 `create_run()` 与分配 `task_id`，各独立 worker 进程通过同一 `workspace` 与 `run_id` 打开运行并安全并发写入：
 
 ```python
-from evotrias.sdk import EvaluationResult, EvolutionController
+from evotrias.sdk import EvalResult, EvolutionController
 
 
 def worker_run_task(workspace: str, run_id: str, task_id: int) -> None:
@@ -394,12 +387,8 @@ def worker_run_task(workspace: str, run_id: str, task_id: int) -> None:
     ctx = run.select_context(task_id)
 
     # 产物生成与评估在 SDK 锁外执行，避免阻塞其他 worker
-    artifact_ref, status, fitness, metrics = ...  # 调用方实现
-
-    run.record_attempt(
-        task_id,
-        1,
-        EvaluationResult(status=status, fitness=fitness, artifact_ref=artifact_ref, metrics=metrics),
-    )
+    artifact_ref = generate(ctx)
+    result: EvalResult = evaluate(artifact_ref)
+    run.record_attempt(task_id, 1, result, artifact_ref=artifact_ref)
     run.finish_task(task_id)
 ```
