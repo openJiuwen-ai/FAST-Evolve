@@ -127,6 +127,63 @@ def test_non_evaluator_read_outside_runs_bypasses():
     assert decision == Decisions.BYPASS
 
 
+def test_no_evaluator_access_denies_private_eval_dir_for_all_guarded_agents():
+    for agent in GUARDED_AGENTS:
+        for path in (
+            "benchmarks/skills/foo/scripts/_eval/simulator.py",
+            "benchmarks\\skills\\foo\\scripts\\_eval\\hidden_cases.json",
+            ".claude/skills/foo/scripts/_eval",
+        ):
+            decision, reason = evaluate_permission(
+                Tools.READ,
+                {"file_path": path},
+                RUN,
+                AgentInfo(agent),
+            )
+            assert decision == Decisions.DENY, (agent, path)
+            assert "evaluator" in reason.lower()
+
+
+def test_no_evaluator_access_denies_glob_and_grep_into_private_eval_dir():
+    dec_glob_path, _ = evaluate_permission(
+        Tools.GLOB,
+        {"pattern": "*", "path": "benchmarks/skills/foo/scripts/_eval"},
+        RUN,
+        _task_info(),
+    )
+    assert dec_glob_path == Decisions.DENY
+
+    dec_glob_pattern, _ = evaluate_permission(
+        Tools.GLOB,
+        {"pattern": "**/scripts/_eval/**", "path": "benchmarks/skills/foo"},
+        RUN,
+        _task_info(),
+    )
+    assert dec_glob_pattern == Decisions.DENY
+
+    dec_grep, _ = evaluate_permission(
+        Tools.GREP,
+        {"pattern": "secret", "path": "benchmarks/skills/foo/scripts/_eval/simulator.py"},
+        RUN,
+        _task_info(),
+    )
+    assert dec_grep == Decisions.DENY
+
+
+def test_public_skill_assets_and_initial_program_bypass():
+    for path in (
+        "benchmarks/skills/foo/assets/simulator.py",
+        "benchmarks/skills/foo/initial_program.py",
+    ):
+        decision, _ = evaluate_permission(
+            Tools.READ,
+            {"file_path": path},
+            RUN,
+            _task_info(),
+        )
+        assert decision == Decisions.BYPASS, path
+
+
 def test_write_to_evaluator_path_is_denied_by_write_scope_not_evaluator_rule():
     # NoEvaluatorAccess only guards read-like tools (READ/GLOB/GREP); the write
     # is refused by the executor's write scope, so the reason names that scope.

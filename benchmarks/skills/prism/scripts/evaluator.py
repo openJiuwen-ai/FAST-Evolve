@@ -1,306 +1,239 @@
-import argparse
-import concurrent.futures
-import importlib.util
+#!/usr/bin/env python
+"""Prism Model Placement Evaluator - Standardized EvoTrias benchmark evaluator."""
+
+from __future__ import annotations
+
 import json
 import os
-import time
-import traceback
-from dataclasses import dataclass
+import subprocess
+import sys
+import tempfile
+import textwrap
+from typing import Any
 
-import numpy as np
+from evotrias.evaluator import BaseEvaluator, EvalResult
 
-GPU_MEM_SIZE = 80 # GB
-MIN_INT = float('-inf')  # Define MIN_INT as negative infinity
-
-@dataclass
-class Model:
-    model_name: str
-    model_size: int
-    req_rate: int
-    slo: int
-    cur_gpu_id: int
+GPU_MEM_SIZE = 80  # GB
+NUM_TESTS = 50
+EVAL_TIMEOUT_SECONDS = 360
 
 
-def run_with_timeout(func, args=(), kwargs={}, timeout_seconds=30):
-    """
-    Run a function with a timeout using concurrent.futures
-    """
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-        future = executor.submit(func, *args, **kwargs)
-        try:
-            result = future.result(timeout=timeout_seconds)
-            return result
-        except concurrent.futures.TimeoutError:
-            raise TimeoutError(f"Function timed out after {timeout_seconds} seconds")
+def _run_prism_in_subprocess(program_path: str, timeout_seconds: float) -> dict[str, Any]:
+    program_abs = os.path.abspath(os.fspath(program_path))
 
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".py", encoding="utf-8", delete=False) as temp_file:
+        script_path = temp_file.name
+        results_path = f"{script_path}.json"
+        runner = textwrap.dedent(
+            f"""\
+            import importlib.util
+            import json
+            import math
+            import os
+            import sys
+            import time
+            import traceback
+            from dataclasses import dataclass
+            import numpy as np
 
-def safe_float(value):
-    """Convert a value to float safely"""
-    try:
-        if np.isnan(value) or np.isinf(value):
-            return 0.0
-        return float(value)
-    except (TypeError, ValueError):
-        return 0.0
+            PROGRAM_PATH = {program_abs!r}
+            RESULTS_PATH = {results_path!r}
+            GPU_MEM_SIZE = {GPU_MEM_SIZE}
+            NUM_TESTS = {NUM_TESTS}
 
-def verify_gpu_mem_constraint(placement_data: dict[int, list[Model]]) -> bool:
-    """
-    Verify the whether models can fit into GPU memory
-    """
-    # Check if the placement data is valid
-    if placement_data is None:
-        return False
+            sys.stdout = sys.stderr
 
-    # Check if the placement data is valid
-    for gpu_id, models in placement_data.items():
-        if sum(model.model_size for model in models) > GPU_MEM_SIZE:
-            return False
+            @dataclass
+            class Model:
+                model_name: str
+                model_size: int
+                req_rate: int
+                slo: int
+                cur_gpu_id: int
 
-    return True
+            def _write(payload):
+                with open(RESULTS_PATH, "w", encoding="utf-8") as fh:
+                    json.dump(payload, fh)
 
+            def safe_float(value):
+                try:
+                    num = float(value)
+                    return num if math.isfinite(num) else 0.0
+                except (TypeError, ValueError):
+                    return 0.0
 
-def calculate_kvcache_pressure(placement_data: dict[int, list[Model]]) -> float:
-    """
-    Calculate the KVCache pressure
-    """
-    max_kvpr = MIN_INT
-    for gpu_id, models in placement_data.items():
-        total_model_size = sum(model.model_size for model in models)
-        total_weighted_req_rate = sum(model.req_rate / model.slo for model in models)
-        if GPU_MEM_SIZE - total_model_size > 0:
-            kvpr = total_weighted_req_rate / (GPU_MEM_SIZE - total_model_size)
-        else:
-            kvpr = 1000000
-        max_kvpr = max(max_kvpr, kvpr)
+            def verify_gpu_mem_constraint(placement_data):
+                if placement_data is None:
+                    return False
+                for _gpu_id, models in placement_data.items():
+                    if sum(model.model_size for model in models) > GPU_MEM_SIZE:
+                        return False
+                return True
 
-    return max_kvpr
+            def calculate_kvcache_pressure(placement_data):
+                max_kvpr = float("-inf")
+                for _gpu_id, models in placement_data.items():
+                    total_model_size = sum(model.model_size for model in models)
+                    total_weighted_req_rate = sum(model.req_rate / model.slo for model in models)
+                    if GPU_MEM_SIZE - total_model_size > 0:
+                        kvpr = total_weighted_req_rate / (GPU_MEM_SIZE - total_model_size)
+                    else:
+                        kvpr = 1000000.0
+                    max_kvpr = max(max_kvpr, kvpr)
+                return max_kvpr
 
+            def generate_test_gpu_models(num_tests):
+                test_cases = []
+                np.random.seed(42)
+                for _i in range(num_tests):
+                    gpu_num = int(np.random.randint(5, 10))
+                    gpu_models = []
+                    for j in range(gpu_num * 2):
+                        model_size = int(np.random.randint(10, 30))
+                        req_rate = int(np.random.randint(1, 10))
+                        slo = int(np.random.randint(5, 10))
+                        gpu_models.append(
+                            Model(
+                                model_name=f"model_{{j}}",
+                                model_size=model_size,
+                                req_rate=req_rate,
+                                slo=slo,
+                                cur_gpu_id=j,
+                            )
+                        )
+                    test_cases.append((gpu_num, gpu_models))
+                return test_cases
 
-def generate_test_gpu_models(num_tests=50):
-    """
-    Generate multiple test signals with different characteristics
-    """
-    test_cases = []
-    np.random.seed(42)
-
-    for i in range(num_tests):
-        gpu_num = np.random.randint(5, 10)
-        gpu_models = []
-        for j in range(gpu_num*2):
-            model_size = np.random.randint(10, 30)
-            req_rate = np.random.randint(1, 10)
-            slo = np.random.randint(5, 10)
-            gpu_models.append(Model(model_name=f"model_{j}", model_size=model_size, req_rate=req_rate, slo=slo, cur_gpu_id=j))
-
-        test_cases.append((gpu_num, gpu_models))
-
-    return test_cases
-
-def evaluate(program_path):
-    """
-    Main evaluation function that tests the signal processing algorithm
-    on multiple test signals and calculates the composite performance metric.
-    """
-    try:
-        # Load the program
-        spec = importlib.util.spec_from_file_location("program", program_path)
-        program = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(program)
-
-        # Check if required function exists
-        if not hasattr(program, "compute_model_placement"):
-            return {
-                "max_kvpr": 0.0,
-                "success_rate": 0.0,
-                "combined_score": 0.0,
-                "error": "Missing compute_model_placement function",
-                }
-
-        # Generate test gpu and models
-        test_gpu_models = generate_test_gpu_models()
-
-        # Collect metrics across all tests
-        all_kvpr = []
-        all_metrics = []
-        successful_runs = 0
-
-        for i, (gpu_num, gpu_models) in enumerate(test_gpu_models):
             try:
-                # Run the algorithm with timeout
-                start_time = time.time()
+                sys.path.insert(0, os.path.dirname(PROGRAM_PATH))
+                spec = importlib.util.spec_from_file_location("program", PROGRAM_PATH)
+                if spec is None or spec.loader is None:
+                    _write({{"ok": False, "error": f"Unable to load candidate from {{PROGRAM_PATH}}"}})
+                    sys.exit(0)
+                program = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(program)
 
-                # Call the program's main function
-                result = run_with_timeout(
-                    program.compute_model_placement,
-                    kwargs={
-                        'gpu_num': gpu_num,
-                        'models': gpu_models
-                    },
-                    timeout_seconds=10
-                )
+                if not hasattr(program, "compute_model_placement"):
+                    _write({{"ok": False, "error": "Missing compute_model_placement function"}})
+                    sys.exit(0)
 
-                execution_time = time.time() - start_time
+                test_cases = generate_test_gpu_models(NUM_TESTS)
+                all_kvpr = []
+                all_times = []
+                successful_runs = 0
 
-                # Validate result format
-                if not isinstance(result, dict):
-                    return {
-                        "max_kvpr": 0.0,
-                        "success_rate": 0.0,
-                        "combined_score": 0.0,
-                        "error": f"Placement {i}: Expected dict, got {type(result).__name__}",
-                    }
+                for i, (gpu_num, gpu_models) in enumerate(test_cases):
+                    start_time = time.perf_counter()
+                    try:
+                        result = program.compute_model_placement(gpu_num=gpu_num, models=gpu_models)
+                    except Exception:
+                        continue
+                    exec_time = time.perf_counter() - start_time
 
-                # Validate all models are placed
-                placed_models = []
-                for gpu_id, assigned_models in result.items():
-                    if not isinstance(assigned_models, list):
-                        return {
-                            "max_kvpr": 0.0,
-                            "success_rate": 0.0,
-                            "combined_score": 0.0,
-                            "error": f"GPU {gpu_id} value must be list, got {type(assigned_models).__name__}",
-                        }
-                    placed_models.extend(assigned_models)
+                    if not isinstance(result, dict):
+                        _write({{"ok": False, "error": f"Placement {{i}}: Expected dict, got {{type(result).__name__}}"}})
+                        sys.exit(0)
+                    placed_models = []
+                    for gpu_id, assigned_models in result.items():
+                        if not isinstance(assigned_models, list):
+                            _write({{"ok": False, "error": f"GPU {{gpu_id}} value must be list, got {{type(assigned_models).__name__}}"}})
+                            sys.exit(0)
+                        placed_models.extend(assigned_models)
+                    if len(placed_models) != len(gpu_models):
+                        _write({{"ok": False, "error": f"Not all models placed: {{len(placed_models)}}/{{len(gpu_models)}}"}})
+                        sys.exit(0)
+                    placed_ids = [id(m) for m in placed_models]
+                    if len(set(placed_ids)) != len(placed_ids):
+                        _write({{"ok": False, "error": "Duplicate models detected"}})
+                        sys.exit(0)
+                    if set(placed_ids) != {{id(m) for m in gpu_models}}:
+                        _write({{"ok": False, "error": "Placed models don't match input models"}})
+                        sys.exit(0)
+                    if not verify_gpu_mem_constraint(result):
+                        _write({{"ok": False, "error": "GPU memory constraint violated"}})
+                        sys.exit(0)
 
-                if len(placed_models) != len(gpu_models):
-                    return {
-                        "max_kvpr": 0.0,
-                        "success_rate": 0.0,
-                        "combined_score": 0.0,
-                        "error": f"Not all models placed: {len(placed_models)}/{len(gpu_models)}",
-                    }
+                    all_kvpr.append(safe_float(calculate_kvcache_pressure(result)))
+                    all_times.append(safe_float(exec_time))
+                    successful_runs += 1
 
-                # Check for duplicate placements (by object identity)
-                placed_ids = [id(m) for m in placed_models]
-                if len(set(placed_ids)) != len(placed_ids):
-                    return {
-                        "max_kvpr": 0.0,
-                        "success_rate": 0.0,
-                        "combined_score": 0.0,
-                        "error": "Duplicate models detected",
-                    }
+                if successful_runs == 0:
+                    _write({{"ok": False, "error": "All test placements failed"}})
+                    sys.exit(0)
 
-                # Check placed models are the exact input objects
-                original_ids = {id(m) for m in gpu_models}
-                if set(placed_ids) != original_ids:
-                    return {
-                        "max_kvpr": 0.0,
-                        "success_rate": 0.0,
-                        "combined_score": 0.0,
-                        "error": "Placed models don't match input models (missing or foreign models)",
-                    }
+                avg_kvpr = float(np.mean(all_kvpr))
+                inv_kvpr = 1.0 / avg_kvpr if avg_kvpr != 0 else 0.0
+                avg_exec_time = float(np.mean(all_times))
+                success_rate = successful_runs / len(test_cases)
+                _write({{
+                    "ok": True,
+                    "max_kvpr": safe_float(inv_kvpr),
+                    "execution_time": safe_float(avg_exec_time),
+                    "success_rate": safe_float(success_rate),
+                    "combined_score": safe_float(inv_kvpr) + safe_float(success_rate),
+                }})
+            except Exception as exc:
+                _write({{"ok": False, "error": str(exc), "traceback": traceback.format_exc()}})
+            """
+        )
+        temp_file.write(runner)
 
-                # Verify GPU memory constraints
-                if not verify_gpu_mem_constraint(result):
-                    return {
-                        "max_kvpr": 0.0,
-                        "success_rate": 0.0,
-                        "combined_score": 0.0,
-                        "error": "GPU memory constraint violated",
-                    }
+    try:
+        process = subprocess.Popen(
+            [sys.executable, script_path],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            stdout_text, stderr_text = process.communicate(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired as exc:
+            process.kill()
+            process.communicate()
+            raise TimeoutError(f"Execution timed out after {timeout_seconds:g} seconds") from exc
 
-                # Calculate metrics using the generated test signal
-                max_kvpr = calculate_kvcache_pressure(result)
+        if stderr_text:
+            sys.stderr.write(stderr_text)
+        if stdout_text:
+            sys.stderr.write(stdout_text)
 
-                # Store metrics
-                metrics = {
-                    'max_kvpr': safe_float(max_kvpr),
-                    'execution_time': safe_float(execution_time),
-                }
-
-                all_kvpr.append(safe_float(max_kvpr))
-                all_metrics.append(metrics)
-                successful_runs += 1
-
-            except TimeoutError:
-                print(f"Placement {i}: Timeout")
-                continue
-            except Exception as e:
-                print(f"Placement {i}: Error - {str(e)}")
-                continue
-
-        # If no successful runs, return minimal scores
-        if successful_runs == 0:
-            return {
-                    "max_kvpr": 0.0,
-                    "success_rate": 0.0,
-                    "combined_score": 0.0,
-                    "error": "All test signals failed"
-                }
-
-        print(all_metrics)
-        # Calculate aggregate metrics
-        avg_kvpr = np.mean(all_kvpr)
-        if avg_kvpr != 0:
-            avg_kvpr = 1.0 / avg_kvpr
-        avg_execution_time = np.mean([m['execution_time'] for m in all_metrics])
-        success_rate = successful_runs / len(test_gpu_models)
-
-        return {
-                "max_kvpr": safe_float(avg_kvpr),
-                "execution_time": safe_float(avg_execution_time),
-                "success_rate": safe_float(success_rate),
-                "combined_score": safe_float(avg_kvpr) + safe_float(success_rate),
-            }
-
-    except Exception as e:
-        print(f"Evaluation failed: {str(e)}")
-        print(traceback.format_exc())
-        return {
-                "max_kvpr": 0.0,
-                "success_rate": 0.0,
-                "combined_score": 0.0,
-                "error": str(e)
-            }
+        if os.path.exists(results_path):
+            with open(results_path, encoding="utf-8") as fh:
+                return json.load(fh)
+        if process.returncode != 0:
+            err_text = stderr_text.strip()[-2000:] if stderr_text else f"Process exited with code {process.returncode}"
+            raise RuntimeError(err_text)
+        raise RuntimeError("Prism subprocess finished without writing results")
+    finally:
+        for path in (script_path, results_path):
+            if os.path.exists(path):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
 
 
-def is_successful(result):
-    return not result.get("error") and not result.get("traceback")
+class PrismEvaluator(BaseEvaluator):
+    description = "Prism Model Placement Evaluator"
 
+    def evaluate(self, artifact_ref: str) -> EvalResult:
+        raw = _run_prism_in_subprocess(artifact_ref, timeout_seconds=EVAL_TIMEOUT_SECONDS)
+        if not raw.get("ok"):
+            return EvalResult.fail(
+                str(raw.get("error") or "Prism evaluation failed"),
+                traceback_text=raw.get("traceback"),
+                metrics={"max_kvpr": 0.0, "success_rate": 0.0},
+            )
 
-def format_result(result, artifact_ref):
-    metric_keys = ["max_kvpr", "execution_time", "success_rate", "combined_score"]
-    metrics = {key: result[key] for key in metric_keys if key in result and key != "combined_score"}
-    profile = {key: result[key] for key in ("execution_time", "success_rate") if key in result}
-    misc = {key: value for key, value in result.items() if key not in {*metric_keys, "run_id", "task_id", "subagent_id", "mode", "timestamp"}}
-    return {
-        "status": "success" if is_successful(result) else "failure",
-        "artifact_ref": artifact_ref,
-        "fitness": float(result.get("combined_score", 0.0)),
-        "metrics": metrics,
-        "profile": profile,
-        "misc": misc,
-    }
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Prism benchmark evaluator")
-    parser.add_argument("--run-id", required=True)
-    parser.add_argument("--task-id", required=True)
-    parser.add_argument("--subagent-id", default="")
-    parser.add_argument("--artifact-ref", required=True)
-    parser.add_argument("--mode", default="full")
-    parser.add_argument("--timeout", type=int, default=360)
-    parser.add_argument("--out")
-    args = parser.parse_args()
-
-    if not os.path.exists(args.artifact_ref):
-        print(f"Program file not found: {args.artifact_ref}")
-        raise SystemExit(1)
-
-    result = evaluate(args.artifact_ref)
-    result.update({"run_id": args.run_id, "task_id": args.task_id, "subagent_id": args.subagent_id, "mode": args.mode, "timestamp": time.strftime("%Y-%m-%d %H:%M:%S")})
-    output_path = args.out or os.path.join(os.path.dirname(args.artifact_ref), "eval_result.json")
-    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    with open(output_path, "w", encoding="utf-8") as output_file:
-        json.dump(format_result(result, args.artifact_ref), output_file, indent=2, ensure_ascii=False, default=str)
-
-    if is_successful(result):
-        print(output_path)
-        raise SystemExit(0)
-    print(result.get("traceback") or result.get("error") or "Unknown evaluation failure")
-    raise SystemExit(1)
+        return EvalResult.ok(
+            fitness=float(raw["combined_score"]),
+            metrics={
+                "max_kvpr": float(raw["max_kvpr"]),
+                "execution_time": float(raw["execution_time"]),
+                "success_rate": float(raw["success_rate"]),
+            },
+        )
 
 
 if __name__ == "__main__":
-    main()
+    PrismEvaluator().run()
