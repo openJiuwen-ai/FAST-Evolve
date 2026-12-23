@@ -16,10 +16,12 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from evotrias.evaluator import BaseEvaluator, EvalResult
+
 SKILL_DIR = Path(__file__).resolve().parents[1]
 MANIFEST_PATH = SKILL_DIR / "suite_manifest.json"
 DEFAULT_JUDGE_URL = "http://localhost:8081"
-DEFAULT_EVALUATION_TIMEOUT = 300.0
+EVAL_TIMEOUT_SECONDS = 300.0
 
 
 class JudgeError(RuntimeError):
@@ -221,7 +223,6 @@ def evaluate_candidate(
         if judge_status == "done":
             bounded_score = _finite_float(payload.get("score", 0.0), field="score")
             return {
-                "success": True,
                 "score_bounded": bounded_score,
                 "fitness": bounded_score,
                 "eval_time": float(monotonic() - started),
@@ -234,112 +235,75 @@ def evaluate_candidate(
         sleep(poll_interval)
 
 
-def format_result(
-    result: dict[str, Any],
-    artifact_ref: str,
-    *,
-    problem_id: str,
-    judge_url: str,
-    run_id: str,
-    task_id: str,
-    subagent_id: str = "",
-    manifest: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    if manifest is None:
-        manifest = load_manifest()
+def _build_profile(manifest: dict[str, Any], problem_id: str, judge_url: str) -> dict[str, Any]:
     source = dict(manifest.get("source", {}))
     judge_reference = dict(manifest.get("judge_reference", {}))
-    success = bool(result.get("success"))
-    metric_keys = (
-        "score_bounded",
-        "eval_time",
-        "passed",
-        "case_count",
-        "accepted_case_count",
-        "runtime_failure_count",
-    )
-    metrics = {key: result[key] for key in metric_keys if key in result}
-    misc_keys = ("submission_id", "judge_status", "judge_result")
-    misc = {
-        "run_id": run_id,
-        "task_id": task_id,
-        "subagent_id": subagent_id,
-        **{key: result[key] for key in misc_keys if key in result},
-    }
-    if result.get("error"):
-        misc["error"] = str(result["error"])
     return {
-        "status": "success" if success else "failure",
-        "artifact_ref": artifact_ref,
-        "fitness": float(result["fitness"]) if success else None,
-        "metrics": metrics,
-        "profile": {
-            "benchmark": "frontier_cs_algo",
-            "track": "algorithmic",
-            "problem_id": problem_id,
-            "suite_source_revision": source.get("revision"),
-            "judge_reference_revision": judge_reference.get("revision"),
-            "judge_url": judge_url,
-        },
-        "misc": misc,
+        "benchmark": "frontier_cs_algo",
+        "track": "algorithmic",
+        "problem_id": problem_id,
+        "suite_source_revision": source.get("revision"),
+        "judge_reference_revision": judge_reference.get("revision"),
+        "judge_url": judge_url,
     }
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run-id", required=True)
-    parser.add_argument("--task-id", required=True)
-    parser.add_argument("--subagent-id", default="")
-    parser.add_argument("--problem-id", required=True)
-    parser.add_argument("--artifact-ref", required=True)
-    parser.add_argument("--out")
-    parser.add_argument(
-        "--judge-url",
-        default=os.environ.get("FRONTIER_CS_JUDGE_URL", DEFAULT_JUDGE_URL),
-    )
-    parser.add_argument("--timeout", type=float, default=DEFAULT_EVALUATION_TIMEOUT)
-    parser.add_argument("--poll-interval", type=float, default=2.0)
-    args = parser.parse_args()
+class FrontierCSAlgoEvaluator(BaseEvaluator):
+    description = "Frontier-CS Algorithmic Track Evaluator"
 
-    artifact_ref = Path(args.artifact_ref)
-    output_path = Path(args.out) if args.out else artifact_ref.parent / "eval_result.json"
-    manifest: dict[str, Any] | None = None
-    try:
-        manifest = load_manifest()
-        problem_id = normalize_problem_id(args.problem_id, manifest)
-        result = evaluate_candidate(
-            artifact_ref,
-            problem_id,
-            client=JudgeClient(args.judge_url),
-            timeout_seconds=args.timeout,
-            poll_interval=args.poll_interval,
+    def add_extra_args(self, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--problem-id", required=True, help="Frontier-CS numeric problem ID")
+        parser.add_argument(
+            "--judge-url",
+            default=os.environ.get("FRONTIER_CS_JUDGE_URL", DEFAULT_JUDGE_URL),
+            help="Base URL of the Frontier-CS judge HTTP API",
         )
-    except Exception as exc:
-        problem_id = str(args.problem_id)
-        result = {"success": False, "error": str(exc)}
+        parser.add_argument(
+            "--poll-interval",
+            type=float,
+            default=2.0,
+            help="Polling interval in seconds while waiting for judge results",
+        )
 
-    formatted = format_result(
-        result,
-        args.artifact_ref,
-        problem_id=problem_id,
-        judge_url=args.judge_url.rstrip("/"),
-        run_id=args.run_id,
-        task_id=args.task_id,
-        subagent_id=args.subagent_id,
-        manifest=manifest if manifest is not None else {"benchmark": "frontier_cs_algo"},
-    )
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(
-        json.dumps(formatted, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
+    def evaluate(self, artifact_ref: str) -> EvalResult:
+        judge_url = str(self.extra_args.judge_url).rstrip("/")
+        raw_problem_id = str(self.extra_args.problem_id)
+        manifest: dict[str, Any] = {"benchmark": "frontier_cs_algo"}
+        problem_id = raw_problem_id
+        try:
+            manifest = load_manifest()
+            problem_id = normalize_problem_id(raw_problem_id, manifest)
+            result = evaluate_candidate(
+                Path(artifact_ref),
+                problem_id,
+                client=JudgeClient(judge_url),
+                timeout_seconds=EVAL_TIMEOUT_SECONDS,
+                poll_interval=float(self.extra_args.poll_interval),
+            )
+        except Exception as exc:
+            return EvalResult.fail(
+                str(exc),
+                profile=_build_profile(manifest, problem_id, judge_url),
+            )
 
-    if formatted["status"] == "success":
-        print(output_path)
-        raise SystemExit(0)
-    print(formatted["misc"].get("error", "Unknown evaluation failure"))
-    raise SystemExit(1)
+        metric_keys = (
+            "score_bounded",
+            "eval_time",
+            "passed",
+            "case_count",
+            "accepted_case_count",
+            "runtime_failure_count",
+        )
+        metrics = {key: result[key] for key in metric_keys if key in result}
+        misc_keys = ("submission_id", "judge_status", "judge_result")
+        misc = {key: result[key] for key in misc_keys if key in result}
+        return EvalResult.ok(
+            fitness=float(result["fitness"]),
+            metrics=metrics,
+            profile=_build_profile(manifest, problem_id, judge_url),
+            misc=misc,
+        )
 
 
 if __name__ == "__main__":
-    main()
+    FrontierCSAlgoEvaluator().run()

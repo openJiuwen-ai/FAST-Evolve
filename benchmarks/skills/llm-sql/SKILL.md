@@ -33,8 +33,8 @@ returns exit code 0 and writes the standard result JSON.
 
 Keep the `Evolved` class and its `reorder` method compatible with the reference
 program. The method returns `(reordered_dataframe, column_orderings)` and must
-not add or remove rows or columns. `initial_program.py`, `scripts/solver.py`,
-and `scripts/utils.py` provide the reference implementation and scoring helper.
+not add or remove rows or columns. `initial_program.py`, `assets/solver.py`,
+and `assets/utils.py` provide the reference implementation and scoring helper.
 
 ## Problem definition and optimization guidance
 
