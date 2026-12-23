@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from evotrias.evaluator import BaseEvaluator, EvalResult, run_python_candidate
+from evotrias.evaluator.base import _CandidateExecutionError
 
 
 class _SimpleEval(BaseEvaluator):
@@ -273,3 +274,54 @@ def test_run_python_candidate_passes_args_extra_sys_paths_and_env(tmp_path: Path
     )
     assert val == 20
     assert "CANDIDATE_SCALE" not in os.environ
+
+
+def test_run_python_candidate_passes_kwargs(tmp_path: Path):
+    candidate = _write_candidate(
+        tmp_path / "solution.py",
+        "def solve(x, scale=1):\n    return x * scale\n",
+    )
+    val = run_python_candidate(
+        candidate,
+        entrypoint="solve",
+        timeout=10.0,
+        args=(3,),
+        kwargs={"scale": 4},
+    )
+    assert val == 12
+
+
+def test_run_python_candidate_never_unpickles_candidate_output(tmp_path: Path):
+    marker = tmp_path / "parent_escape.txt"
+    payload = "import os; open(%r, 'w').write('escaped')" % str(marker).replace("\\", "/")
+    candidate = _write_candidate(
+        tmp_path / "escape.py",
+        (
+            "class Escape:\n"
+            "    def __reduce__(self):\n"
+            "        return (exec, (%r,))\n"
+            "\n"
+            "def solve():\n"
+            "    return Escape()\n"
+        ) % payload,
+    )
+
+    with pytest.raises(_CandidateExecutionError, match="not JSON serializable"):
+        run_python_candidate(candidate, entrypoint="solve", timeout=10.0)
+    assert not marker.exists()
+
+
+def test_run_python_candidate_timeout_kills_descendants(tmp_path: Path):
+    candidate = _write_candidate(
+        tmp_path / "spawner.py",
+        (
+            "import subprocess, sys, time\n"
+            "def solve():\n"
+            "    subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+            "    time.sleep(30)\n"
+        ),
+    )
+    started = time.perf_counter()
+    with pytest.raises(TimeoutError, match="timed out"):
+        run_python_candidate(candidate, entrypoint="solve", timeout=1.0)
+    assert time.perf_counter() - started < 8.0

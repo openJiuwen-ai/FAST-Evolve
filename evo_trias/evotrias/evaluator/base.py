@@ -12,6 +12,7 @@ import json
 import math
 import os
 import pickle
+import signal
 import subprocess
 import sys
 import tempfile
@@ -108,12 +109,48 @@ class _CandidateExecutionError(RuntimeError):
         self.candidate_traceback = candidate_traceback
 
 
+def _kill_process_tree(process: subprocess.Popen) -> None:
+    """Terminate the candidate and any descendants it spawned."""
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(process.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            process.kill()
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            process.kill()
+
+
+def _reap(process: subprocess.Popen) -> None:
+    """Wait for pipes to close with a hard bound, then release pipe handles."""
+    try:
+        process.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+
 def run_python_candidate(
     artifact_ref: str | os.PathLike[str],
     entrypoint: str,
     *,
     timeout: float,
     args: Sequence[Any] = (),
+    kwargs: Mapping[str, Any] | None = None,
     extra_sys_paths: Iterable[str | os.PathLike[str]] = (),
     env: Mapping[str, str] | None = None,
 ) -> Any:
@@ -122,6 +159,11 @@ def run_python_candidate(
     Candidate stdout is redirected to stderr so debug prints never pollute the
     evaluator's stdout contract. Paths are passed via ``repr()`` literals so
     Windows backslashes are always escaped safely.
+
+    Inputs are pickled from the trusted evaluator into the child. Results travel
+    back as JSON only: the candidate is untrusted, so unpickling its output in
+    the evaluator process would let ``__reduce__`` execute arbitrary code outside
+    the subprocess boundary. Return values must therefore be JSON-serializable.
     """
     program_abs = os.path.abspath(os.fspath(artifact_ref))
     sys_paths = [os.path.dirname(program_abs), *(os.path.abspath(os.fspath(p)) for p in extra_sys_paths)]
@@ -129,10 +171,11 @@ def run_python_candidate(
     with tempfile.NamedTemporaryFile(mode="w", suffix=".py", encoding="utf-8", delete=False) as temp_file:
         script_path = temp_file.name
         input_path = f"{script_path}.in.pkl"
-        output_path = f"{script_path}.out.pkl"
+        output_path = f"{script_path}.out.json"
 
         runner_code = textwrap.dedent(f"""\
             import importlib.util
+            import json
             import pickle
             import sys
             import traceback
@@ -150,7 +193,7 @@ def run_python_candidate(
 
             try:
                 with open(INPUT_PATH, "rb") as _fh:
-                    _args = pickle.load(_fh)
+                    _args, _kwargs = pickle.load(_fh)
                 _spec = importlib.util.spec_from_file_location("candidate_program", PROGRAM_PATH)
                 if _spec is None or _spec.loader is None:
                     raise RuntimeError(f"Unable to load candidate module from {{PROGRAM_PATH}}")
@@ -158,12 +201,12 @@ def run_python_candidate(
                 _spec.loader.exec_module(_module)
                 if not hasattr(_module, ENTRYPOINT):
                     raise AttributeError(f"Candidate program does not define {{ENTRYPOINT!r}}")
-                _value = getattr(_module, ENTRYPOINT)(*_args)
-                with open(OUTPUT_PATH, "wb") as _fh:
-                    pickle.dump({{"ok": True, "value": _value}}, _fh)
+                _value = getattr(_module, ENTRYPOINT)(*_args, **_kwargs)
+                with open(OUTPUT_PATH, "w", encoding="utf-8") as _fh:
+                    json.dump({{"ok": True, "value": _value}}, _fh, allow_nan=True)
             except Exception as _exc:
-                with open(OUTPUT_PATH, "wb") as _fh:
-                    pickle.dump({{"ok": False, "error": str(_exc), "traceback": traceback.format_exc()}}, _fh)
+                with open(OUTPUT_PATH, "w", encoding="utf-8") as _fh:
+                    json.dump({{"ok": False, "error": str(_exc), "traceback": traceback.format_exc()}}, _fh, allow_nan=True)
             """)
         temp_file.write(runner_code)
 
@@ -171,19 +214,23 @@ def run_python_candidate(
 
     try:
         with open(input_path, "wb") as fh:
-            pickle.dump(tuple(args), fh)
+            pickle.dump((tuple(args), dict(kwargs or {})), fh)
 
-        process = subprocess.Popen(
-            [sys.executable, script_path],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=child_env,
-        )
+        popen_kwargs: dict[str, Any] = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "env": child_env,
+        }
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        else:
+            popen_kwargs["start_new_session"] = True
+        process = subprocess.Popen([sys.executable, script_path], **popen_kwargs)
         try:
             stdout_bytes, stderr_bytes = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired as exc:
-            process.kill()
-            process.communicate()
+            _kill_process_tree(process)
+            _reap(process)
             raise TimeoutError(f"Execution timed out after {timeout:g} seconds") from exc
 
         if stderr_bytes:
@@ -192,8 +239,8 @@ def run_python_candidate(
             sys.stderr.write(stdout_bytes.decode("utf-8", errors="replace"))
 
         if os.path.exists(output_path):
-            with open(output_path, "rb") as fh:
-                payload = pickle.load(fh)
+            with open(output_path, "r", encoding="utf-8") as fh:
+                payload = json.load(fh)
             if payload.get("ok"):
                 return payload["value"]
             raise _CandidateExecutionError(
