@@ -313,6 +313,7 @@ def test_run_python_candidate_never_unpickles_candidate_output(tmp_path: Path):
 
 
 def _pid_alive(pid: int) -> bool:
+    """Whether a process is still executing (zombies are already terminated)."""
     if os.name == "nt":
         result = subprocess.run(
             ["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"],
@@ -321,6 +322,14 @@ def _pid_alive(pid: int) -> bool:
         )
         output = (result.stdout or b"").decode("utf-8", errors="replace")
         return f'"{pid}"' in output
+    stat_file = Path(f"/proc/{pid}/stat")
+    if stat_file.is_file():
+        try:
+            # comm may contain spaces/parentheses, so parse after the last ') '.
+            state = stat_file.read_text(encoding="ascii").rsplit(") ", 1)[1].split()[0]
+            return state != "Z"
+        except (OSError, IndexError):
+            return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
