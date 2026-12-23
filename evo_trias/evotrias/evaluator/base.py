@@ -109,39 +109,57 @@ class _CandidateExecutionError(RuntimeError):
         self.candidate_traceback = candidate_traceback
 
 
+def _kill_direct(process: subprocess.Popen) -> None:
+    """Best-effort kill of the direct child when process-tree termination fails."""
+    try:
+        process.kill()
+    except (OSError, ProcessLookupError):
+        pass
+
+
 def _kill_process_tree(process: subprocess.Popen) -> None:
     """Terminate the candidate and any descendants it spawned."""
     if os.name == "nt":
+        killed = False
         try:
-            subprocess.run(
+            completed = subprocess.run(
                 ["taskkill", "/T", "/F", "/PID", str(process.pid)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=5,
                 check=False,
             )
+            killed = completed.returncode == 0
         except (OSError, subprocess.SubprocessError):
-            process.kill()
+            pass
+        if not killed:
+            _kill_direct(process)
     else:
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         except OSError:
-            process.kill()
+            _kill_direct(process)
 
 
 def _reap(process: subprocess.Popen) -> None:
-    """Wait for pipes to close with a hard bound, then release pipe handles."""
+    """Wait for pipes to close with a hard bound, then reap and release handles."""
     try:
         process.communicate(timeout=5)
     except subprocess.TimeoutExpired:
-        for stream in (process.stdout, process.stderr):
-            if stream is not None:
-                try:
-                    stream.close()
-                except OSError:
-                    pass
+        _kill_process_tree(process)
+        try:
+            process.wait(timeout=2)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        finally:
+            for stream in (process.stdout, process.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
 
 
 def run_python_candidate(

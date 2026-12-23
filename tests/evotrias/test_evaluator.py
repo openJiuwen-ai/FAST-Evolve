@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import time
 from pathlib import Path
 
@@ -311,17 +312,45 @@ def test_run_python_candidate_never_unpickles_candidate_output(tmp_path: Path):
     assert not marker.exists()
 
 
+def _pid_alive(pid: int) -> bool:
+    if os.name == "nt":
+        result = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"],
+            capture_output=True,
+            check=False,
+        )
+        output = (result.stdout or b"").decode("utf-8", errors="replace")
+        return f'"{pid}"' in output
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def test_run_python_candidate_timeout_kills_descendants(tmp_path: Path):
+    pid_file = tmp_path / "grandchild.pid"
     candidate = _write_candidate(
         tmp_path / "spawner.py",
         (
             "import subprocess, sys, time\n"
             "def solve():\n"
-            "    subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+            "    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+            "    with open(%r, 'w', encoding='utf-8') as fh:\n"
+            "        fh.write(str(child.pid))\n"
             "    time.sleep(30)\n"
-        ),
+        ) % str(pid_file).replace("\\", "/"),
     )
     started = time.perf_counter()
     with pytest.raises(TimeoutError, match="timed out"):
         run_python_candidate(candidate, entrypoint="solve", timeout=1.0)
-    assert time.perf_counter() - started < 8.0
+    elapsed = time.perf_counter() - started
+    assert elapsed < 3.5, f"descendant kill did not work; _reap fallback takes ~6s (elapsed={elapsed:.2f})"
+
+    grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and _pid_alive(grandchild_pid):
+        time.sleep(0.05)
+    assert not _pid_alive(grandchild_pid), f"descendant {grandchild_pid} still alive"
