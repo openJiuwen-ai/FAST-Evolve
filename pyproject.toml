@@ -39,3 +39,7 @@ typeCheckingMode = "standard"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--strict-markers --import-mode=importlib"
+
+[tool.uv]
+# CVE-2026-96760 等 12 项 Authlib 簇（2026-12-24 整改）：authlib 经 fastmcp 传递引入，当前锁 1.8.0 仍在漏洞区间，收紧解析下界
+constraint-dependencies = ["authlib>=1.9.0,<2"]
