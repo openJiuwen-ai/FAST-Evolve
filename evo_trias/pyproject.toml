@@ -14,7 +14,7 @@ authors = [
     { name = "Taylor Lab, Huawei Technologies Co., Ltd." },
 ]
 dependencies = [
-    "fastmcp>=3.3.0",
+    "fastmcp>=4.1.2",  # GHSA-7xgj-8392-5q4r（post-transform 授权绕过，4.x 修复于 4.1.2，2026-12-25 收紧下界）
     "jinja2>=3.1",
     "ruamel.yaml>=0.18",
     "textual>=8.2",
