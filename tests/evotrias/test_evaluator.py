@@ -248,7 +248,7 @@ def test_run_python_candidate_enforces_hard_subprocess_timeout(tmp_path: Path):
     assert elapsed < 5.0
 
 
-def test_run_python_candidate_passes_args_extra_sys_paths_and_env(tmp_path: Path):
+def test_run_python_candidate_passes_args_kwargs_extra_sys_paths_and_env(tmp_path: Path):
     assets = tmp_path / "assets"
     assets.mkdir()
     (assets / "helper_mod.py").write_text("OFFSET = 7\n", encoding="utf-8")
@@ -257,9 +257,9 @@ def test_run_python_candidate_passes_args_extra_sys_paths_and_env(tmp_path: Path
         (
             "import os\n"
             "import helper_mod\n"
-            "def solve(x):\n"
+            "def solve(x, bonus=0):\n"
             '    scale = int(os.environ["CANDIDATE_SCALE"])\n'
-            "    return (x + helper_mod.OFFSET) * scale\n"
+            "    return (x + helper_mod.OFFSET + bonus) * scale\n"
         ),
     )
 
@@ -268,8 +268,9 @@ def test_run_python_candidate_passes_args_extra_sys_paths_and_env(tmp_path: Path
         entrypoint="solve",
         timeout=30.0,
         args=(3,),
+        kwargs={"bonus": 5},
         extra_sys_paths=[assets],
         env={"CANDIDATE_SCALE": "2"},
     )
-    assert val == 20
+    assert val == 30
     assert "CANDIDATE_SCALE" not in os.environ

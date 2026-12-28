@@ -114,6 +114,7 @@ def run_python_candidate(
     *,
     timeout: float,
     args: Sequence[Any] = (),
+    kwargs: Mapping[str, Any] | None = None,
     extra_sys_paths: Iterable[str | os.PathLike[str]] = (),
     env: Mapping[str, str] | None = None,
 ) -> Any:
@@ -150,7 +151,7 @@ def run_python_candidate(
 
             try:
                 with open(INPUT_PATH, "rb") as _fh:
-                    _args = pickle.load(_fh)
+                    _args, _kwargs = pickle.load(_fh)
                 _spec = importlib.util.spec_from_file_location("candidate_program", PROGRAM_PATH)
                 if _spec is None or _spec.loader is None:
                     raise RuntimeError(f"Unable to load candidate module from {{PROGRAM_PATH}}")
@@ -158,7 +159,7 @@ def run_python_candidate(
                 _spec.loader.exec_module(_module)
                 if not hasattr(_module, ENTRYPOINT):
                     raise AttributeError(f"Candidate program does not define {{ENTRYPOINT!r}}")
-                _value = getattr(_module, ENTRYPOINT)(*_args)
+                _value = getattr(_module, ENTRYPOINT)(*_args, **_kwargs)
                 with open(OUTPUT_PATH, "wb") as _fh:
                     pickle.dump({{"ok": True, "value": _value}}, _fh)
             except Exception as _exc:
@@ -171,7 +172,7 @@ def run_python_candidate(
 
     try:
         with open(input_path, "wb") as fh:
-            pickle.dump(tuple(args), fh)
+            pickle.dump((tuple(args), dict(kwargs or {})), fh)
 
         process = subprocess.Popen(
             [sys.executable, script_path],
