@@ -38,6 +38,7 @@
 | --- | :---: | --- |
 | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | ✅ Full support | Scheduler and permission hooks fully in effect; suited to long unattended runs |
 | [OpenCode](https://opencode.ai) | ✅ Supported | Core evolution workflow fully available; permission hooks in progress |
+| DeepSeek Harness Desktop (`deepseek`) | ✅ Supported | Installed globally as a Cordis Bundle into `$DSH_HOME`; open Desktop once before `evotrias setup`. See [User Guide](../docs/evo_trias/en/harness_instructions/deepseek_harness_guide.md) ([中文](../docs/evo_trias/zh/harness_instructions/deepseek_harness_guide.md)) |
 | [Codex](https://github.com/openai/codex) | 🗓️ Planned | — |
 | [JiuwenSwarm](https://github.com/openJiuwen-ai/jiuwenswarm) | 🗓️ Planned | — |
 

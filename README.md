@@ -10,7 +10,7 @@
 
 FAST-Evolve is an all-in-one agentic evolution toolchain for algorithm optimization. Given a problem description and evaluation criteria, it drives coding agents to autonomously explore and evolve algorithm designs using evaluation feedback, yielding a steady stream of better solutions.
 
-FAST-Evolve currently provides program evolution capabilities for coding agents through **EvoTrias**. By integrating an optimization task and an evaluator into a workspace, it drives agents to continuously generate, evaluate, and select candidate programs. EvoTrias supports Claude Code and OpenCode. See the [EvoTrias documentation](evo_trias) for detailed usage.
+FAST-Evolve currently provides program evolution capabilities for coding agents through **EvoTrias**. By integrating an optimization task and an evaluator into a workspace, it drives agents to continuously generate, evaluate, and select candidate programs. EvoTrias supports Claude Code, OpenCode, and DeepSeek Harness Desktop. See the [EvoTrias documentation](evo_trias) and [DeepSeek Harness Desktop guide](docs/evo_trias/en/harness_instructions/deepseek_harness_guide.md) ([中文指南](docs/evo_trias/zh/harness_instructions/deepseek_harness_guide.md)) for detailed usage.
 
 ## 🚀 Quick Start
 

@@ -14,6 +14,7 @@ from jinja2 import UndefinedError
 from evotrias import cli
 from evotrias.enums_and_consts import MCP_SERVER_NAME, InstallMode
 from evotrias.setup.harness.claude import ClaudeHarness
+from evotrias.setup.harness.deepseek import DeepseekHarness
 from evotrias.setup.harness.jiuwenswarm import JiuwenswarmHarness
 from evotrias.setup.harness.opencode import OpencodeHarness
 from evotrias.setup.harness.registry import HARNESSES
@@ -394,6 +395,24 @@ EXPECTED_FILES = {
         "agent/workspace/mcp/state.json",
         ".evotrias/active_harness",
     },
+    "deepseek": {
+        *(f"evotrias/{rel}" for rel in SHARED_FILES if rel.startswith("agents/")),
+        *(rel for rel in SHARED_FILES if rel.startswith("skills/")),
+        "evotrias/plugin/package.json",
+        "evotrias/plugin/cordis.patch.yml",
+        "evotrias/plugin/index.js",
+        "evotrias/plugin/icon.svg",
+        "evotrias/plugin/locale/en.json",
+        "evotrias/plugin/locale/zh.json",
+        "profiles/desktop/node_modules/@local/evotrias-dsh-plugin/package.json",
+        "profiles/desktop/node_modules/@local/evotrias-dsh-plugin/cordis.patch.yml",
+        "profiles/desktop/node_modules/@local/evotrias-dsh-plugin/index.js",
+        "profiles/desktop/node_modules/@local/evotrias-dsh-plugin/icon.svg",
+        "profiles/desktop/node_modules/@local/evotrias-dsh-plugin/locale/en.json",
+        "profiles/desktop/node_modules/@local/evotrias-dsh-plugin/locale/zh.json",
+        "profiles/desktop/package.json",
+        ".evotrias/active_harness",
+    },
 }
 
 
@@ -695,3 +714,80 @@ def test_install_steps_one_entry_at_a_time(harness, tmp_path):
 
     assert list(tmp_path.iterdir()) == []  # lazy: nothing happens before iterating
     assert list(steps) == [dst for _src, dst, _mode in harness.install_entries] + [".evotrias/active_harness"]
+
+
+def test_deepseek_workspace_follows_dsh_home_and_preserves_existing_bundles(tmp_path, monkeypatch):
+    dsh_home = tmp_path / "custom-dsh"
+    monkeypatch.setenv("DSH_HOME", str(dsh_home))
+    harness = DeepseekHarness()
+
+    profile_manifest = dsh_home / "profiles/desktop/package.json"
+    _write(
+        profile_manifest,
+        json.dumps(
+            {
+                "name": "dsh-profile-desktop",
+                "private": True,
+                "dependencies": {"@other/plugin": "^1.0.0"},
+                "dsh": {
+                    "profile": {
+                        "bundles": [
+                            "@deepseek-ai/dsh-base",
+                            "@deepseek-ai/dsh-web-app",
+                            "@deepseek-ai/dsh-desktop-host",
+                            "@other/plugin",
+                        ]
+                    }
+                },
+            }
+        ),
+    )
+
+    _install(harness, harness.workspace)
+
+    assert harness.workspace == dsh_home.resolve()
+    merged = _json(profile_manifest)
+    assert merged["dependencies"] == {
+        "@other/plugin": "^1.0.0",
+        "@local/evotrias-dsh-plugin": "file:../../evotrias/plugin",
+    }
+    assert merged["dsh"]["profile"]["bundles"] == [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app",
+        "@deepseek-ai/dsh-desktop-host",
+        "@other/plugin",
+        "@local/evotrias-dsh-plugin",
+    ]
+    assert (dsh_home / "evotrias/plugin/index.js").read_bytes() == (
+        dsh_home / "profiles/desktop/node_modules/@local/evotrias-dsh-plugin/index.js"
+    ).read_bytes()
+    assert (dsh_home / ".evotrias/active_harness").read_text(encoding="utf-8") == "deepseek\n"
+
+
+@pytest.mark.parametrize(
+    "fake_python",
+    [
+        "/opt/homebrew/Caskroom/miniconda/base/envs/AgentEvolve/bin/python",
+        r"C:\Program Files\Python Env\python.exe",
+    ],
+    ids=["posix-conda", "windows-spaces-backslashes"],
+)
+def test_deepseek_install_renders_python_executable_into_cordis_patch(tmp_path, monkeypatch, fake_python):
+    monkeypatch.setattr("sys.executable", fake_python)
+    dsh_home = tmp_path / "dsh"
+    monkeypatch.setenv("DSH_HOME", str(dsh_home))
+    harness = DeepseekHarness()
+
+    _install(harness, harness.workspace)
+
+    expected = json.dumps(fake_python)
+    for rel in (
+        "evotrias/plugin/cordis.patch.yml",
+        "profiles/desktop/node_modules/@local/evotrias-dsh-plugin/cordis.patch.yml",
+    ):
+        text = (dsh_home / rel).read_text(encoding="utf-8")
+        assert f"command: {expected}" in text
+        assert f"pythonExecutable: {expected}" in text
+        assert "{{" not in text
+
+
