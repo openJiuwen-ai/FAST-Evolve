@@ -17,11 +17,15 @@ what the PR discussion quotes:
                        the direct child is gone while the grandchild lives on;
 ``--scenario detached`` the grandchild calls ``setsid()`` first, leaving the process
                        group on purpose (the documented residual gap).
-``--mode legacy``      pre-fix cleanup: ``process.kill()`` + ``process.communicate()``.
-``--mode current``     this PR: kill the process group, then reap with hard bounds.
+``--mode legacy``      pre-fix cleanup: ``process.kill()`` + unbounded ``communicate()``.
+``--mode current``     this PR: the *production* helpers (``_popen_isolation_kwargs``
+                       and ``_terminate`` imported from
+                       ``evotrias.evaluator.base``), so the numbers and the
+                       behaviour cannot drift from the shipped code.
 
-Each run happens in a worker process guarded by a 40s watchdog, so a hang is
-reported as ``"hung": true`` instead of blocking the caller.
+Each run happens in a worker process guarded by a 40s watchdog; a run that does
+not finish in time is reported as ``"hung": true`` instead of blocking the
+caller.
 """
 
 from __future__ import annotations
@@ -33,9 +37,12 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "evo_trias"))
+
+from evotrias.evaluator.base import _popen_isolation_kwargs, _terminate  # noqa: E402
 
 CANDIDATE_SOURCE = """\
 import subprocess, sys, time
@@ -62,56 +69,15 @@ def _write_candidate(root: Path, scenario: str) -> tuple[Path, Path]:
     return program, pid_file
 
 
-def _kill_process_tree(process: subprocess.Popen) -> None:
-    if os.name == "nt":
-        completed = subprocess.run(
-            ["taskkill", "/T", "/F", "/PID", str(process.pid)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=5,
-            check=False,
-        )
-        if completed.returncode != 0:
-            try:
-                process.kill()
-            except OSError:
-                pass
-    else:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except (ProcessLookupError, OSError):
-            try:
-                process.kill()
-            except OSError:
-                pass
+def _legacy_cleanup(process: subprocess.Popen) -> None:
+    """The pre-fix cleanup, kept verbatim: kill the child, then drain without a bound.
 
-
-def _reap(process: subprocess.Popen, *, force: bool = False) -> None:
-    if not force:
-        try:
-            process.communicate(timeout=5)
-            return
-        except subprocess.TimeoutExpired:
-            pass
-    _kill_process_tree(process)
-    try:
-        process.wait(timeout=2)
-    except (subprocess.TimeoutExpired, OSError):
-        pass
-    _close_streams_async(process)
-
-
-def _close_streams_async(process: subprocess.Popen) -> None:
-    def _close() -> None:
-        for stream in (process.stdout, process.stderr):
-            if stream is None:
-                continue
-            try:
-                stream.close()
-            except (OSError, ValueError):
-                pass
-
-    threading.Thread(target=_close, daemon=True).start()
+    This is the only place where a copy of the old logic is justified — the
+    production code no longer contains it, and the point of the script is to
+    measure it as the before side of the comparison.
+    """
+    process.kill()
+    process.communicate()
 
 
 def _run_worker(scenario: str, mode: str) -> dict:
@@ -120,10 +86,7 @@ def _run_worker(scenario: str, mode: str) -> dict:
         program, pid_file = _write_candidate(root, scenario)
         popen_kwargs: dict = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
         if mode == "current":
-            if os.name == "nt":
-                popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            else:
-                popen_kwargs["start_new_session"] = True
+            popen_kwargs.update(_popen_isolation_kwargs())
 
         started = time.perf_counter()
         process = subprocess.Popen([sys.executable, "-c", _runner(program)], **popen_kwargs)
@@ -133,11 +96,9 @@ def _run_worker(scenario: str, mode: str) -> dict:
         except subprocess.TimeoutExpired:
             timed_out = True
             if mode == "legacy":
-                process.kill()
-                process.communicate()  # unbounded: this is the bug
+                _legacy_cleanup(process)
             else:
-                _kill_process_tree(process)
-                _reap(process, force=True)
+                _terminate(process)
         elapsed = time.perf_counter() - started
         pid = int(pid_file.read_text(encoding="utf-8")) if pid_file.exists() else None
         return {"scenario": scenario, "mode": mode, "timed_out": timed_out,
@@ -189,17 +150,24 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(_run_worker(args.scenario, args.mode)))
         return 0
 
-    completed = subprocess.run(
-        [sys.executable, __file__, "--scenario", args.scenario, "--mode", args.mode, "--worker"],
-        capture_output=True,
-        timeout=args.watchdog,
-        check=False,
-    )
     report = {"scenario": args.scenario, "mode": args.mode}
+    try:
+        completed = subprocess.run(
+            [sys.executable, __file__, "--scenario", args.scenario, "--mode", args.mode, "--worker"],
+            capture_output=True,
+            timeout=args.watchdog,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        report.update(hung=True, elapsed=round(args.watchdog, 2))
+        print(json.dumps(report, ensure_ascii=False))
+        return 0
+
     if completed.returncode != 0:
         report.update(hung=False, error=completed.stderr.decode("utf-8", "replace")[-400:])
     else:
         report.update(json.loads(completed.stdout.decode("utf-8", "replace").strip().splitlines()[-1]))
+        report["hung"] = False
         report["grandchild_alive_after_return"] = _pid_alive(report.get("grandchild_pid"))
         if report["grandchild_alive_after_return"]:
             try:

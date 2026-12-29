@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -311,6 +312,23 @@ def _wait_until_exit(pid: int, budget: float = 2.0) -> bool:
     return not _pid_alive(pid)
 
 
+def _read_pid_file(pid_file: Path, budget: float = 5.0) -> int:
+    """Read the pid the candidate writes, tolerating the write/read race.
+
+    The candidate writes the file after spawning the grandchild, so a timeout
+    shorter than that handshake can return before the write happened; polling
+    keeps the assertion about the kill, not about file visibility.
+    """
+    deadline = time.monotonic() + budget
+    while time.monotonic() < deadline:
+        if pid_file.is_file():
+            text = pid_file.read_text(encoding="utf-8").strip()
+            if text:
+                return int(text)
+        time.sleep(0.05)
+    raise AssertionError(f"candidate never wrote {pid_file}")
+
+
 def test_run_python_candidate_timeout_kills_descendants(tmp_path: Path):
     """A live candidate plus its ``subprocess`` descendant die together on timeout.
 
@@ -340,7 +358,7 @@ def test_run_python_candidate_timeout_kills_descendants(tmp_path: Path):
     elapsed = time.perf_counter() - started
     assert elapsed < 3.5, f"descendant kill did not work; reap fallback takes ~6s (elapsed={elapsed:.2f})"
 
-    grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
+    grandchild_pid = _read_pid_file(pid_file)
     assert _wait_until_exit(grandchild_pid), f"descendant {grandchild_pid} still alive"
 
 
@@ -369,5 +387,49 @@ def test_run_python_candidate_timeout_kills_descendants_after_child_exit(tmp_pat
             env={"GRANDCHILD_PID_FILE": str(pid_file)},
         )
 
-    grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
+    grandchild_pid = _read_pid_file(pid_file)
     assert _wait_until_exit(grandchild_pid), f"orphaned descendant {grandchild_pid} still alive"
+
+
+def test_terminate_is_bounded_and_kills_the_tree(tmp_path: Path):
+    """The interruption branch reuses ``_terminate``; it must stay bounded and kill descendants.
+
+    ``KeyboardInterrupt``/``SIGTERM`` cannot be injected into ``communicate()``
+    portably from a test, so this exercises the cleanup helper the
+    ``except BaseException`` branch calls with the same live-tree setup.
+    """
+    from evotrias.evaluator.base import _popen_isolation_kwargs, _terminate
+
+    pid_file = tmp_path / "interrupt_grandchild.pid"
+    candidate = _write_candidate(
+        tmp_path / "interrupt_spawner.py",
+        "import os, subprocess, sys, time\n"
+        "def solve():\n"
+        "    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        "    with open(os.environ['GRANDCHILD_PID_FILE'], 'w', encoding='utf-8') as fh:\n"
+        "        fh.write(str(child.pid))\n"
+        "    time.sleep(30)\n",
+    )
+    bootstrap = (
+        "import importlib.util, sys\n"
+        f"spec = importlib.util.spec_from_file_location('cand', {str(candidate)!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        "mod.solve()\n"
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", bootstrap],
+        **_popen_isolation_kwargs(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env={**os.environ, "GRANDCHILD_PID_FILE": str(pid_file)},
+    )
+    grandchild_pid = _read_pid_file(pid_file)
+
+    started = time.perf_counter()
+    _terminate(process)
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 3.5, f"interruption cleanup is not bounded (elapsed={elapsed:.2f})"
+    assert process.returncode is not None, "direct child was not reaped"
+    assert _wait_until_exit(grandchild_pid), f"descendant {grandchild_pid} survived the interruption cleanup"

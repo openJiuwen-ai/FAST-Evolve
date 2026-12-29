@@ -174,21 +174,15 @@ def _close_streams_async(process: subprocess.Popen) -> None:
     threading.Thread(target=_close, name="candidate-pipe-close", daemon=True).start()
 
 
-def _reap(process: subprocess.Popen, *, force: bool = False) -> None:
-    """Drain pipes under hard bounds, kill the tree and reap the direct child.
+def _terminate(process: subprocess.Popen) -> None:
+    """Kill the candidate's process tree and reap the direct child under hard bounds.
 
-    ``communicate()`` without a timeout blocks for as long as any descendant
-    keeps the inherited stdout/stderr pipe open, which is how a candidate
-    defeats the outer timeout. ``force`` skips the extra drain because the caller
-    already hit ``TimeoutExpired``; either way the direct child is reaped so the
-    evaluator does not leak a zombie per timed-out candidate.
+    Called both on timeout and on an interrupted evaluation, i.e. always after
+    the pipe drain has already been given up on, so it never drains again: a
+    descendant holding the inherited pipes would block for as long as it lives.
+    ``wait(timeout=2)`` reaps the direct child (no zombie per timed-out
+    candidate) and the pipes are closed on a daemon thread.
     """
-    if not force:
-        try:
-            process.communicate(timeout=5)
-            return
-        except subprocess.TimeoutExpired:
-            pass
     _kill_process_tree(process)
     try:
         process.wait(timeout=2)
@@ -222,7 +216,9 @@ def run_python_candidate(
 
     Timeouts kill the candidate's process group and drain its pipes under a hard
     bound, so a descendant that inherited the pipes cannot stall the evaluator
-    past ``timeout``. Known limitation: a descendant that leaves the process
+    past ``timeout``. Because the candidate is isolated in its own session, an
+    interrupted evaluation (``KeyboardInterrupt``/``SIGTERM``/any
+    ``BaseException``) kills the same tree before propagating. Known limitation: a descendant that leaves the process
     group on purpose (``setsid``/double fork) survives, and a candidate that has
     already exited leaves its detached descendants behind; both need a
     cgroup/job-object based kill (see PR discussion).
@@ -287,9 +283,15 @@ def run_python_candidate(
         try:
             stdout_bytes, stderr_bytes = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired as exc:
-            _kill_process_tree(process)
-            _reap(process, force=True)
+            _terminate(process)
             raise TimeoutError(f"Execution timed out after {timeout:g} seconds") from exc
+        except BaseException:
+            # The candidate runs in its own session/process group, so a Ctrl+C or
+            # an orchestration-side group kill no longer reaches it: without this
+            # branch an interrupted evaluation would leave the whole candidate
+            # subtree running. Reap it before propagating the interruption.
+            _terminate(process)
+            raise
 
         if stderr_bytes:
             sys.stderr.write(stderr_bytes.decode("utf-8", errors="replace"))
