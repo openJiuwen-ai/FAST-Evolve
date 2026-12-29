@@ -364,3 +364,104 @@ def test_run_python_candidate_rejects_classes_from_untrusted_modules(tmp_path: P
 
     with pytest.raises(_CandidateExecutionError, match="refusing to unpickle"):
         run_python_candidate(candidate, entrypoint="solve", timeout=10.0)
+
+
+def test_run_python_candidate_rejects_importable_module_outside_trusted_roots(tmp_path: Path):
+    """The path check still applies when ``extra_sys_paths`` is non-empty.
+
+    The candidate's own directory is on the child's ``sys.path`` but is not a
+    trusted root, so its helper must be refused and — because the module is
+    never imported in the parent — its top-level code must not run.
+    """
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "helper_types.py").write_text("class Box:\n    pass\n", encoding="utf-8")
+    candidate_dir = tmp_path / "candidate"
+    candidate_dir.mkdir()
+    marker = tmp_path / "untrusted_top_level_ran.txt"
+    (candidate_dir / "devil_helper.py").write_text(
+        f"import os\nopen({str(marker)!r}, 'w').write(str(os.getpid()))\n\nclass Box:\n    pass\n",
+        encoding="utf-8",
+    )
+    candidate = _write_candidate(
+        candidate_dir / "solution.py",
+        "import devil_helper\n\ndef solve():\n    return devil_helper.Box()\n",
+    )
+
+    with pytest.raises(_CandidateExecutionError, match="refusing to unpickle"):
+        run_python_candidate(candidate, entrypoint="solve", timeout=10.0, extra_sys_paths=[assets])
+    # The child process imports the helper itself; what must not happen is the
+    # evaluator (this process) importing it, so compare the recorded pid.
+    recorded = marker.read_text(encoding="utf-8").strip() if marker.exists() else ""
+    assert recorded != str(os.getpid()), "top-level code of an untrusted module ran in the evaluator process"
+
+
+def test_run_python_candidate_rejects_helper_injected_into_trusted_root(tmp_path: Path):
+    """A module that appears in a trusted asset dir after run start is refused."""
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "helper_types.py").write_text("class Box:\n    pass\n", encoding="utf-8")
+
+    from evotrias.evaluator.base import _CandidateResultUnpickler, _trusted_module_manifest
+
+    roots = (assets.resolve(),)
+    digests = _trusted_module_manifest(roots)  # taken before the candidate exists
+
+    # The candidate can write there: emulate it and then resolve the class the
+    # way a candidate-returned pickle would.
+    (assets / "evil_helper.py").write_text(
+        "class Payload:\n    def __reduce__(self):\n        return (print, ('pwned',))\n",
+        encoding="utf-8",
+    )
+
+    import io
+    import pickle
+
+    unpickler = _CandidateResultUnpickler(
+        io.BytesIO(b"cevil_helper\nPayload\n."), trusted_roots=roots, trusted_digests=digests
+    )
+    with pytest.raises(pickle.UnpicklingError, match="refusing to unpickle"):
+        unpickler.load()
+
+
+def test_run_python_candidate_accepts_trusted_root_behind_symlink(tmp_path: Path):
+    """A symlinked trusted root must not reject legitimate benchmark helpers."""
+    real_assets = tmp_path / "real_assets"
+    real_assets.mkdir()
+    (real_assets / "helper_types.py").write_text(
+        "class Box:\n    def __init__(self, value):\n        self.value = value\n",
+        encoding="utf-8",
+    )
+    link = tmp_path / "linked_assets"
+    try:
+        link.symlink_to(real_assets, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available in this environment")
+    candidate = _write_candidate(
+        tmp_path / "symlink_solution.py",
+        "import helper_types\n\ndef solve():\n    return helper_types.Box(7)\n",
+    )
+
+    value = run_python_candidate(candidate, entrypoint="solve", timeout=10.0, extra_sys_paths=[link])
+    assert value.value == 7
+
+
+def test_trusted_helper_import_failure_is_reported_as_such(tmp_path: Path):
+    """A broken benchmark helper reports an import failure, not a suspected attack."""
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "broken_helper.py").write_text("raise ImportError('asset env is broken')\n", encoding="utf-8")
+
+    from evotrias.evaluator.base import _CandidateResultUnpickler, _trusted_module_manifest
+
+    roots = (assets.resolve(),)
+    digests = _trusted_module_manifest(roots)
+
+    import io
+    import pickle
+
+    unpickler = _CandidateResultUnpickler(
+        io.BytesIO(b"cbroken_helper\nNothing\n."), trusted_roots=roots, trusted_digests=digests
+    )
+    with pytest.raises(pickle.UnpicklingError, match="failed to import"):
+        unpickler.load()

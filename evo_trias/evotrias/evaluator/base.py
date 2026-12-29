@@ -8,7 +8,10 @@ on ``evotrias.evaluator`` without pulling in extra runtime packages.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib
+import importlib.machinery
+import importlib.util
 import json
 import math
 import os
@@ -134,11 +137,98 @@ _RESULT_PICKLE_PROTOCOL = 4
 
 
 def _is_within(path: str | os.PathLike[str], root: Path) -> bool:
+    """Whether ``path`` resolves inside ``root`` — both sides are resolved.
+
+    The root is resolved too: a trusted root reached through a symlink (macOS
+    ``/tmp -> /private/tmp``, a benchmark directory linked onto shared storage)
+    would otherwise never match the resolved ``module.__file__`` and legitimate
+    benchmark helper classes would be rejected.
+    """
     try:
-        Path(path).resolve().relative_to(root)
+        Path(path).resolve().relative_to(Path(root).resolve())
     except (OSError, ValueError):
         return False
     return True
+
+
+def _file_digest(path: str | os.PathLike[str]) -> str | None:
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _trusted_module_manifest(roots: Sequence[Path]) -> dict[str, str]:
+    """Digest every ``.py`` file under the trusted roots before the candidate starts.
+
+    The candidate runs as the same user as the evaluator, so it can write into
+    the benchmark asset directories that are trusted for result classes: drop
+    ``evil_helper.py`` there, return a reference to its class, and the evaluator
+    would execute candidate-authored code. Trusting a directory therefore means
+    trusting its *content at run start*: only modules that already existed, with
+    the recorded digest, may be loaded in the evaluator process.
+
+    The walk uses ``os.scandir`` (directory entries carry their stat data) and
+    ``hashlib.file_digest`` so the cost stays a few milliseconds for the flat
+    asset directories benchmarks actually use (measured: 20 files ≈ 31 ms,
+    1000 files ≈ 1.5 s on Windows).
+    """
+    manifest: dict[str, str] = {}
+    for root in roots:
+        stack = [str(root)]
+        while stack:
+            directory = stack.pop()
+            try:
+                entries = os.scandir(directory)
+            except OSError:
+                continue
+            with entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                            continue
+                        if not entry.name.endswith(".py") or not entry.is_file():
+                            continue
+                        path = os.path.realpath(entry.path) if entry.is_symlink() else entry.path
+                        with open(entry.path, "rb") as fh:
+                            manifest[path] = hashlib.file_digest(fh, "sha256").hexdigest()
+                    except OSError:
+                        continue
+    return manifest
+
+
+def _locate_trusted_module(
+    module: str,
+    roots: Sequence[Path],
+    manifest: Mapping[str, str],
+) -> tuple[str, list[str]] | None:
+    """Resolve ``module`` to a validated file without importing it.
+
+    ``importlib.machinery.PathFinder`` only searches the directories passed in,
+    so no candidate-chosen module name is imported — and no module top-level
+    code runs — before its origin has been checked against the roots and the
+    manifest. Dotted names are validated one package level at a time.
+    """
+    parts = module.split(".")
+    search = [str(root) for root in roots]
+    origin = ""
+    locations: list[str] = []
+    for depth in range(len(parts)):
+        spec = importlib.machinery.PathFinder.find_spec(".".join(parts[: depth + 1]), search)
+        if spec is None or not spec.origin:
+            return None
+        origin = spec.origin
+        if not any(_is_within(origin, root) for root in roots):
+            return None
+        digest = _file_digest(origin)
+        if digest is None or manifest.get(str(Path(origin).resolve())) != digest:
+            return None
+        locations = [str(loc) for loc in (spec.submodule_search_locations or ())]
+        if depth < len(parts) - 1 and not locations:
+            return None
+        search = locations
+    return origin, locations
 
 
 class _CandidateResultUnpickler(pickle.Unpickler):
@@ -151,7 +241,8 @@ class _CandidateResultUnpickler(pickle.Unpickler):
     * pure-data stdlib constructors (``_SAFE_RESULT_GLOBALS``);
     * NumPy's array/scalar reconstruction helpers;
     * classes/functions defined in modules that live under ``extra_sys_paths``
-      (trusted benchmark helper directories, e.g. Cloudcast's ``_eval``).
+      (trusted benchmark helper directories, e.g. Cloudcast's ``_eval``) *and*
+      whose file digest was recorded before the candidate started.
 
     A malicious candidate that returns an object whose ``__reduce__`` points at
     ``builtins.exec`` (or any other global) is rejected before the callable is
@@ -159,55 +250,83 @@ class _CandidateResultUnpickler(pickle.Unpickler):
     execution.
     """
 
-    def __init__(self, file, *, trusted_roots: Sequence[Path]) -> None:
+    def __init__(
+        self,
+        file,
+        *,
+        trusted_roots: Sequence[Path],
+        trusted_digests: Mapping[str, str],
+    ) -> None:
         super().__init__(file)
         self._trusted_roots = tuple(trusted_roots)
+        self._trusted_digests = dict(trusted_digests)
 
     def find_class(self, module: str, name: str):
         if name in _SAFE_RESULT_GLOBALS.get(module, ()):
             return super().find_class(module, name)
-        if self._is_trusted_global(module, name):
-            return super().find_class(module, name)
-        raise pickle.UnpicklingError(f"refusing to unpickle candidate result global {module}.{name}")
+        target = self._trusted_global(module, name)
+        if target is None:
+            raise pickle.UnpicklingError(f"refusing to unpickle candidate result global {module}.{name}")
+        return target
 
-    def _is_trusted_global(self, module: str, name: str) -> bool:
+    def _trusted_global(self, module: str, name: str):
         if not self._trusted_roots:
-            return False
-        loaded = sys.modules.get(module)
-        added: list[str] = []
-        if loaded is None:
-            for root in reversed(self._trusted_roots):
-                root_str = str(root)
-                if root_str not in sys.path:
-                    sys.path.insert(0, root_str)
-                    added.append(root_str)
-            try:
-                loaded = importlib.import_module(module)
-            except Exception:
-                loaded = None
-            finally:
-                for entry in added:
-                    try:
-                        sys.path.remove(entry)
-                    except ValueError:
-                        pass
-        if loaded is None:
-            return False
-        origin = getattr(loaded, "__file__", None)
-        if not origin or not any(_is_within(origin, root) for root in self._trusted_roots):
-            return False
+            return None
+        located = _locate_trusted_module(module, self._trusted_roots, self._trusted_digests)
+        if located is None:
+            return None
+        origin, locations = located
+        loaded = self._cached_module(module, origin) or self._load_module(module, origin, locations)
         try:
             target = getattr(loaded, name)
         except AttributeError:
-            return False
+            return None
         owner = getattr(target, "__module__", None)
-        return isinstance(owner, str) and (owner == module or owner.startswith(module + "."))
+        if not isinstance(owner, str) or not (owner == module or owner.startswith(module + ".")):
+            return None
+        return target
+
+    @staticmethod
+    def _cached_module(module: str, origin: str):
+        """Reuse an already imported module only when it *is* the validated file."""
+        loaded = sys.modules.get(module)
+        file = getattr(loaded, "__file__", None) if loaded is not None else None
+        if not file:
+            return None
+        try:
+            return loaded if Path(file).resolve() == Path(origin).resolve() else None
+        except OSError:
+            return None
+
+    @staticmethod
+    def _load_module(module: str, origin: str, locations: Sequence[str]):
+        spec = importlib.util.spec_from_file_location(module, origin, submodule_search_locations=locations or None)
+        if spec is None or spec.loader is None:
+            raise pickle.UnpicklingError(f"trusted module {module} cannot be loaded from {origin}")
+        module_obj = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(module_obj)
+        except Exception as exc:
+            # A broken benchmark helper is an environment problem, not an
+            # attack: report it as such instead of "refusing to unpickle".
+            raise pickle.UnpicklingError(f"trusted module {module} failed to import: {exc}") from exc
+        sys.modules.setdefault(module, module_obj)
+        return module_obj
 
 
-def _load_candidate_result(path: str, *, trusted_roots: Sequence[Path]) -> Any:
+def _load_candidate_result(
+    path: str,
+    *,
+    trusted_roots: Sequence[Path],
+    trusted_digests: Mapping[str, str],
+) -> Any:
     try:
         with open(path, "rb") as fh:
-            payload = _CandidateResultUnpickler(fh, trusted_roots=trusted_roots).load()
+            payload = _CandidateResultUnpickler(
+                fh,
+                trusted_roots=trusted_roots,
+                trusted_digests=trusted_digests,
+            ).load()
     except Exception as exc:
         raise _CandidateExecutionError(f"Candidate result rejected: {exc}") from exc
     if not isinstance(payload, Mapping) or "ok" not in payload:
@@ -246,7 +365,10 @@ def run_python_candidate(
     program_abs = os.path.abspath(os.fspath(artifact_ref))
     extra_paths = [os.path.abspath(os.fspath(p)) for p in extra_sys_paths]
     sys_paths = [os.path.dirname(program_abs), *extra_paths]
-    trusted_roots = tuple(Path(p) for p in extra_paths)
+    trusted_roots = tuple(Path(p).resolve() for p in extra_paths)
+    # Snapshot before the candidate exists: anything it adds later must not be
+    # loadable in the evaluator process.
+    trusted_digests = _trusted_module_manifest(trusted_roots)
 
     with tempfile.NamedTemporaryFile(mode="w", suffix=".py", encoding="utf-8", delete=False) as temp_file:
         script_path = temp_file.name
@@ -326,7 +448,11 @@ def run_python_candidate(
             sys.stderr.write(stdout_bytes.decode("utf-8", errors="replace"))
 
         if os.path.exists(output_path):
-            return _load_candidate_result(output_path, trusted_roots=trusted_roots)
+            return _load_candidate_result(
+                output_path,
+                trusted_roots=trusted_roots,
+                trusted_digests=trusted_digests,
+            )
 
         if process.returncode != 0:
             err_text = stderr_bytes.decode("utf-8", errors="replace").strip()[-2000:]
