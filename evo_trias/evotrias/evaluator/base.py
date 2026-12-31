@@ -125,8 +125,7 @@ def _kill_process_tree(process: subprocess.Popen) -> None:
     (Windows), so ``killpg(pid)`` and ``taskkill /T`` reach the candidate's own
     ``subprocess``/``multiprocessing`` descendants even when the direct child has
     already exited. Descendants that deliberately leave the group (``setsid``,
-    double fork) are out of reach for this helper — see the module note in
-    ``run_python_candidate``; covering them needs a cgroup/job-object kill.
+    double fork) are out of reach and need a cgroup/job-object kill.
     """
     if os.name == "nt":
         killed = False
@@ -216,12 +215,13 @@ def run_python_candidate(
 
     Timeouts kill the candidate's process group and drain its pipes under a hard
     bound, so a descendant that inherited the pipes cannot stall the evaluator
-    past ``timeout``. Because the candidate is isolated in its own session, an
-    interrupted evaluation (``KeyboardInterrupt``/``SIGTERM``/any
-    ``BaseException``) kills the same tree before propagating. Known limitation: a descendant that leaves the process
-    group on purpose (``setsid``/double fork) survives, and a candidate that has
-    already exited leaves its detached descendants behind; both need a
-    cgroup/job-object based kill (see PR discussion).
+    past ``timeout``. Because the candidate runs in its own session, in-process
+    interruptions (``KeyboardInterrupt`` / ``SystemExit``) reap the same tree
+    before propagating. ``SIGTERM`` is not caught: with the default disposition
+    the OS terminates the evaluator without unwinding, leaving the candidate
+    tree to the host. Descendants that leave the group (``setsid``/double fork)
+    or outlive an already exited direct child are also out of scope and need a
+    cgroup/job-object based kill.
     """
     program_abs = os.path.abspath(os.fspath(artifact_ref))
     sys_paths = [os.path.dirname(program_abs), *(os.path.abspath(os.fspath(p)) for p in extra_sys_paths)]
@@ -286,10 +286,8 @@ def run_python_candidate(
             _terminate(process)
             raise TimeoutError(f"Execution timed out after {timeout:g} seconds") from exc
         except BaseException:
-            # The candidate runs in its own session/process group, so a Ctrl+C or
-            # an orchestration-side group kill no longer reaches it: without this
-            # branch an interrupted evaluation would leave the whole candidate
-            # subtree running. Reap it before propagating the interruption.
+            # The candidate is in its own session, so Ctrl+C no longer reaches it:
+            # reap the subtree before propagating the interruption.
             _terminate(process)
             raise
 

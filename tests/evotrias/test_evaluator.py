@@ -392,11 +392,11 @@ def test_run_python_candidate_timeout_kills_descendants_after_child_exit(tmp_pat
 
 
 def test_terminate_is_bounded_and_kills_the_tree(tmp_path: Path):
-    """The interruption branch reuses ``_terminate``; it must stay bounded and kill descendants.
+    """``_terminate`` must stay bounded and kill descendants on the interruption path.
 
-    ``KeyboardInterrupt``/``SIGTERM`` cannot be injected into ``communicate()``
-    portably from a test, so this exercises the cleanup helper the
-    ``except BaseException`` branch calls with the same live-tree setup.
+    ``KeyboardInterrupt`` cannot be injected into ``communicate()`` portably from
+    a test, so this exercises the cleanup helper the interruption branch calls
+    with the same live-tree setup.
     """
     from evotrias.evaluator.base import _popen_isolation_kwargs, _terminate
 
