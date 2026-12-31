@@ -8,6 +8,10 @@ on ``evotrias.evaluator`` without pulling in extra runtime packages.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import importlib
+import importlib.machinery
+import importlib.util
 import json
 import math
 import os
@@ -108,6 +112,249 @@ class _CandidateExecutionError(RuntimeError):
         self.candidate_traceback = candidate_traceback
 
 
+# Globals a candidate result may reference while the evaluator rebuilds it.
+# Candidate code is untrusted, so the parent process must never resolve an
+# attacker-chosen callable (for example ``builtins.exec``) from a pickled
+# result. Only pure-data stdlib types and NumPy array reconstruction helpers
+# are allowed by default; benchmark-provided helper classes are allowed via
+# ``extra_sys_paths``, and callers can declare more with ``extra_result_globals``
+# (see ``_CandidateResultUnpickler``).
+_SAFE_RESULT_GLOBALS: dict[str, frozenset[str]] = {
+    "builtins": frozenset({"bytearray", "bytes", "complex", "frozenset", "range", "set", "slice"}),
+    "collections": frozenset({"Counter", "OrderedDict", "defaultdict", "deque"}),
+    "datetime": frozenset({"date", "datetime", "time", "timedelta", "timezone"}),
+    "decimal": frozenset({"Decimal"}),
+    "fractions": frozenset({"Fraction"}),
+    "numpy": frozenset({"dtype", "ndarray"}),
+    "numpy.core.multiarray": frozenset({"_reconstruct", "scalar"}),
+    "numpy._core.multiarray": frozenset({"_reconstruct", "scalar"}),
+    "numpy.core.numeric": frozenset({"_frombuffer"}),
+    "numpy._core.numeric": frozenset({"_frombuffer"}),
+}
+
+
+def _merge_result_globals(extra: Mapping[str, Iterable[str]] | None) -> dict[str, frozenset[str]]:
+    """Default allowlist plus caller-declared ``extra_result_globals``."""
+    if not extra:
+        return _SAFE_RESULT_GLOBALS
+    merged = {module: set(names) for module, names in _SAFE_RESULT_GLOBALS.items()}
+    for module, names in extra.items():
+        merged.setdefault(module, set()).update(names)
+    return {module: frozenset(names) for module, names in merged.items()}
+
+# Protocol 5 pickles NumPy arrays through out-of-band buffers; protocol 4 uses
+# only the reconstruction helpers above, so pin the child writer to protocol 4.
+_RESULT_PICKLE_PROTOCOL = 4
+
+
+def _is_within(path: str | os.PathLike[str], root: Path) -> bool:
+    """Whether ``path`` resolves inside ``root`` — both sides are resolved.
+
+    The root is resolved too: a trusted root reached through a symlink (macOS
+    ``/tmp -> /private/tmp``, a benchmark directory linked onto shared storage)
+    would otherwise never match the resolved ``module.__file__`` and legitimate
+    benchmark helper classes would be rejected.
+    """
+    try:
+        Path(path).resolve().relative_to(Path(root).resolve())
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _file_digest(path: str | os.PathLike[str]) -> str | None:
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _trusted_module_manifest(roots: Sequence[Path]) -> dict[str, str]:
+    """Digest every ``.py`` file under the trusted roots before the candidate starts.
+
+    The candidate runs as the same user as the evaluator, so it can write into
+    the benchmark asset directories that are trusted for result classes: drop
+    ``evil_helper.py`` there, return a reference to its class, and the evaluator
+    would execute candidate-authored code. Trusting a directory therefore means
+    trusting its *content at run start*: only modules that already existed, with
+    the recorded digest, may be loaded in the evaluator process.
+
+    The walk uses ``os.scandir`` (directory entries carry their stat data) and
+    ``hashlib.file_digest`` so the cost stays a few milliseconds for the flat
+    asset directories benchmarks actually use (measured: 20 files ≈ 31 ms,
+    1000 files ≈ 1.5 s on Windows).
+    """
+    manifest: dict[str, str] = {}
+    for root in roots:
+        stack = [str(root)]
+        while stack:
+            directory = stack.pop()
+            try:
+                entries = os.scandir(directory)
+            except OSError:
+                continue
+            with entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                            continue
+                        if not entry.name.endswith(".py") or not entry.is_file():
+                            continue
+                        path = os.path.realpath(entry.path) if entry.is_symlink() else entry.path
+                        with open(entry.path, "rb") as fh:
+                            manifest[path] = hashlib.file_digest(fh, "sha256").hexdigest()
+                    except OSError:
+                        continue
+    return manifest
+
+
+def _locate_trusted_module(
+    module: str,
+    roots: Sequence[Path],
+    manifest: Mapping[str, str],
+) -> tuple[str, list[str]] | None:
+    """Resolve ``module`` to a validated file without importing it.
+
+    ``importlib.machinery.PathFinder`` only searches the directories passed in,
+    so no candidate-chosen module name is imported — and no module top-level
+    code runs — before its origin has been checked against the roots and the
+    manifest. Dotted names are validated one package level at a time.
+    """
+    parts = module.split(".")
+    search = [str(root) for root in roots]
+    origin = ""
+    locations: list[str] = []
+    for depth in range(len(parts)):
+        spec = importlib.machinery.PathFinder.find_spec(".".join(parts[: depth + 1]), search)
+        if spec is None or not spec.origin:
+            return None
+        origin = spec.origin
+        if not any(_is_within(origin, root) for root in roots):
+            return None
+        digest = _file_digest(origin)
+        if digest is None or manifest.get(str(Path(origin).resolve())) != digest:
+            return None
+        locations = [str(loc) for loc in (spec.submodule_search_locations or ())]
+        if depth < len(parts) - 1 and not locations:
+            return None
+        search = locations
+    return origin, locations
+
+
+class _CandidateResultUnpickler(pickle.Unpickler):
+    """Rebuild candidate return values without executing untrusted code.
+
+    ``json`` cannot carry benchmark return values such as NumPy arrays or
+    benchmark-provided custom objects, so results travel back as pickle. The
+    unpickler refuses every global except:
+
+    * pure-data stdlib constructors (``_SAFE_RESULT_GLOBALS``);
+    * NumPy's array/scalar reconstruction helpers;
+    * globals declared by the caller through ``extra_result_globals``;
+    * classes/functions defined in modules that live under ``extra_sys_paths``
+      (trusted benchmark helper directories, e.g. Cloudcast's ``_eval``) *and*
+      whose file digest was recorded before the candidate started.
+
+    A malicious candidate that returns an object whose ``__reduce__`` points at
+    ``builtins.exec`` (or any other global) is rejected before the callable is
+    resolved, keeping the evaluator process free of candidate-controlled code
+    execution.
+    """
+
+    def __init__(
+        self,
+        file,
+        *,
+        trusted_roots: Sequence[Path],
+        trusted_digests: Mapping[str, str],
+        allowed_globals: Mapping[str, frozenset[str]] | None = None,
+    ) -> None:
+        super().__init__(file)
+        self._trusted_roots = tuple(trusted_roots)
+        self._trusted_digests = dict(trusted_digests)
+        self._allowed_globals = _SAFE_RESULT_GLOBALS if allowed_globals is None else allowed_globals
+
+    def find_class(self, module: str, name: str):
+        if name in self._allowed_globals.get(module, ()):
+            return super().find_class(module, name)
+        target = self._trusted_global(module, name)
+        if target is None:
+            raise pickle.UnpicklingError(f"refusing to unpickle candidate result global {module}.{name}")
+        return target
+
+    def _trusted_global(self, module: str, name: str):
+        if not self._trusted_roots:
+            return None
+        located = _locate_trusted_module(module, self._trusted_roots, self._trusted_digests)
+        if located is None:
+            return None
+        origin, locations = located
+        loaded = self._cached_module(module, origin) or self._load_module(module, origin, locations)
+        try:
+            target = getattr(loaded, name)
+        except AttributeError:
+            return None
+        owner = getattr(target, "__module__", None)
+        if not isinstance(owner, str) or not (owner == module or owner.startswith(module + ".")):
+            return None
+        return target
+
+    @staticmethod
+    def _cached_module(module: str, origin: str):
+        """Reuse an already imported module only when it *is* the validated file."""
+        loaded = sys.modules.get(module)
+        file = getattr(loaded, "__file__", None) if loaded is not None else None
+        if not file:
+            return None
+        try:
+            return loaded if Path(file).resolve() == Path(origin).resolve() else None
+        except OSError:
+            return None
+
+    @staticmethod
+    def _load_module(module: str, origin: str, locations: Sequence[str]):
+        spec = importlib.util.spec_from_file_location(module, origin, submodule_search_locations=locations or None)
+        if spec is None or spec.loader is None:
+            raise pickle.UnpicklingError(f"trusted module {module} cannot be loaded from {origin}")
+        module_obj = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(module_obj)
+        except Exception as exc:
+            # A broken benchmark helper is an environment problem, not an
+            # attack: report it as such instead of "refusing to unpickle".
+            raise pickle.UnpicklingError(f"trusted module {module} failed to import: {exc}") from exc
+        sys.modules.setdefault(module, module_obj)
+        return module_obj
+
+
+def _load_candidate_result(
+    path: str,
+    *,
+    trusted_roots: Sequence[Path],
+    trusted_digests: Mapping[str, str],
+    allowed_globals: Mapping[str, frozenset[str]] | None = None,
+) -> Any:
+    try:
+        with open(path, "rb") as fh:
+            payload = _CandidateResultUnpickler(
+                fh,
+                trusted_roots=trusted_roots,
+                trusted_digests=trusted_digests,
+                allowed_globals=allowed_globals,
+            ).load()
+    except Exception as exc:
+        raise _CandidateExecutionError(f"Candidate result rejected: {exc}") from exc
+    if not isinstance(payload, Mapping) or "ok" not in payload:
+        raise _CandidateExecutionError("Candidate result has an unexpected format")
+    if payload.get("ok"):
+        return payload.get("value")
+    raise _CandidateExecutionError(
+        payload.get("error") or "Candidate execution failed",
+        candidate_traceback=payload.get("traceback"),
+    )
+
+
 def run_python_candidate(
     artifact_ref: str | os.PathLike[str],
     entrypoint: str,
@@ -116,6 +363,7 @@ def run_python_candidate(
     args: Sequence[Any] = (),
     kwargs: Mapping[str, Any] | None = None,
     extra_sys_paths: Iterable[str | os.PathLike[str]] = (),
+    extra_result_globals: Mapping[str, Iterable[str]] | None = None,
     env: Mapping[str, str] | None = None,
 ) -> Any:
     """Run ``entrypoint`` from a candidate Python file inside an isolated subprocess.
@@ -123,9 +371,27 @@ def run_python_candidate(
     Candidate stdout is redirected to stderr so debug prints never pollute the
     evaluator's stdout contract. Paths are passed via ``repr()`` literals so
     Windows backslashes are always escaped safely.
+
+    Inputs are pickled from the trusted evaluator into the child. Results may
+    be arbitrary picklable Python objects (NumPy arrays, benchmark-provided
+    helper classes, custom objects from ``extra_sys_paths``), but the evaluator
+    never calls plain ``pickle.load`` on them: the result is rebuilt through
+    ``_CandidateResultUnpickler``, which refuses untrusted globals so a
+    candidate's ``__reduce__`` cannot execute code in the evaluator process.
+
+    ``extra_result_globals`` extends the default pure-data allowlist with
+    ``{module: [global names]}`` for trusted third-party return types a
+    benchmark needs (helpers under ``extra_sys_paths`` need no declaration).
+    Only list modules whose files the candidate cannot modify.
     """
     program_abs = os.path.abspath(os.fspath(artifact_ref))
-    sys_paths = [os.path.dirname(program_abs), *(os.path.abspath(os.fspath(p)) for p in extra_sys_paths)]
+    extra_paths = [os.path.abspath(os.fspath(p)) for p in extra_sys_paths]
+    sys_paths = [os.path.dirname(program_abs), *extra_paths]
+    trusted_roots = tuple(Path(p).resolve() for p in extra_paths)
+    # Snapshot before the candidate exists: anything it adds later must not be
+    # loadable in the evaluator process.
+    trusted_digests = _trusted_module_manifest(trusted_roots)
+    allowed_globals = _merge_result_globals(extra_result_globals)
 
     with tempfile.NamedTemporaryFile(mode="w", suffix=".py", encoding="utf-8", delete=False) as temp_file:
         script_path = temp_file.name
@@ -134,6 +400,7 @@ def run_python_candidate(
 
         runner_code = textwrap.dedent(f"""\
             import importlib.util
+            import os
             import pickle
             import sys
             import traceback
@@ -144,6 +411,11 @@ def run_python_candidate(
             INPUT_PATH = {input_path!r}
             OUTPUT_PATH = {output_path!r}
 
+            # The runner script itself lives in the system temp directory;
+            # leaving that directory on sys.path would let unrelated files
+            # there shadow the modules the evaluator resolves for the result.
+            _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+            sys.path[:] = [p for p in sys.path if os.path.abspath(p or os.getcwd()) != _SCRIPT_DIR]
             sys.stdout = sys.stderr
             for _p in reversed(SYS_PATHS):
                 if _p and _p not in sys.path:
@@ -160,11 +432,17 @@ def run_python_candidate(
                 if not hasattr(_module, ENTRYPOINT):
                     raise AttributeError(f"Candidate program does not define {{ENTRYPOINT!r}}")
                 _value = getattr(_module, ENTRYPOINT)(*_args, **_kwargs)
-                with open(OUTPUT_PATH, "wb") as _fh:
-                    pickle.dump({{"ok": True, "value": _value}}, _fh)
+                try:
+                    _data = pickle.dumps({{"ok": True, "value": _value}}, protocol={_RESULT_PICKLE_PROTOCOL})
+                except Exception as _exc:
+                    raise TypeError(f"Candidate result cannot be pickled: {{_exc}}") from _exc
             except Exception as _exc:
-                with open(OUTPUT_PATH, "wb") as _fh:
-                    pickle.dump({{"ok": False, "error": str(_exc), "traceback": traceback.format_exc()}}, _fh)
+                _data = pickle.dumps(
+                    {{"ok": False, "error": str(_exc), "traceback": traceback.format_exc()}},
+                    protocol={_RESULT_PICKLE_PROTOCOL},
+                )
+            with open(OUTPUT_PATH, "wb") as _fh:
+                _fh.write(_data)
             """)
         temp_file.write(runner_code)
 
@@ -193,13 +471,11 @@ def run_python_candidate(
             sys.stderr.write(stdout_bytes.decode("utf-8", errors="replace"))
 
         if os.path.exists(output_path):
-            with open(output_path, "rb") as fh:
-                payload = pickle.load(fh)
-            if payload.get("ok"):
-                return payload["value"]
-            raise _CandidateExecutionError(
-                payload.get("error") or "Candidate execution failed",
-                candidate_traceback=payload.get("traceback"),
+            return _load_candidate_result(
+                output_path,
+                trusted_roots=trusted_roots,
+                trusted_digests=trusted_digests,
+                allowed_globals=allowed_globals,
             )
 
         if process.returncode != 0:

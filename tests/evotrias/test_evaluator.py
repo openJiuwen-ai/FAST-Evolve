@@ -7,11 +7,13 @@ import argparse
 import json
 import os
 import time
+from collections import ChainMap
 from pathlib import Path
 
 import pytest
 
 from evotrias.evaluator import BaseEvaluator, EvalResult, run_python_candidate
+from evotrias.evaluator.base import _CandidateExecutionError
 
 
 class _SimpleEval(BaseEvaluator):
@@ -274,3 +276,218 @@ def test_run_python_candidate_passes_args_kwargs_extra_sys_paths_and_env(tmp_pat
     )
     assert val == 30
     assert "CANDIDATE_SCALE" not in os.environ
+
+
+def test_run_python_candidate_never_unpickles_candidate_output(tmp_path: Path):
+    """A candidate result whose ``__reduce__`` points at ``exec`` never runs."""
+    marker = tmp_path / "parent_escape.txt"
+    payload = "open({!r}, 'w').write('escaped')".format(str(marker).replace("\\", "/"))
+    candidate = _write_candidate(
+        tmp_path / "escape.py",
+        "class Escape:\n"
+        "    def __reduce__(self):\n"
+        f"        return (exec, ({payload!r},))\n"
+        "\n"
+        "def solve():\n"
+        "    return Escape()\n",
+    )
+
+    with pytest.raises(_CandidateExecutionError, match="refusing to unpickle"):
+        run_python_candidate(candidate, entrypoint="solve", timeout=10.0)
+    assert not marker.exists()
+
+
+def test_run_python_candidate_returns_numpy_arrays_and_scalars(tmp_path: Path):
+    """Benchmark results keep working: ndarray, scalar and nested containers."""
+    np = pytest.importorskip("numpy")
+    candidate = _write_candidate(
+        tmp_path / "numpy_solution.py",
+        (
+            "import numpy as np\n"
+            "def solve():\n"
+            "    return np.arange(6, dtype=np.float64).reshape(2, 3), np.float64(1.5), {'mask': np.array([True, False])}\n"
+        ),
+    )
+
+    matrix, scalar, mapping = run_python_candidate(candidate, entrypoint="solve", timeout=10.0)
+    assert isinstance(matrix, np.ndarray)
+    assert matrix.shape == (2, 3)
+    assert matrix.tolist() == [[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]]
+    assert isinstance(scalar, np.float64)
+    assert float(scalar) == pytest.approx(1.5)
+    assert mapping["mask"].tolist() == [True, False]
+
+
+def test_run_python_candidate_returns_objects_from_trusted_extra_paths(tmp_path: Path):
+    """Classes shipped with the benchmark (under ``extra_sys_paths``) still round-trip."""
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "helper_types.py").write_text(
+        (
+            "class Box:\n"
+            "    def __init__(self, value):\n"
+            "        self.value = value\n"
+            "\n"
+            "    def doubled(self):\n"
+            "        return self.value * 2\n"
+        ),
+        encoding="utf-8",
+    )
+    candidate = _write_candidate(
+        tmp_path / "custom_solution.py",
+        "import helper_types\n\ndef solve():\n    return helper_types.Box(21)\n",
+    )
+
+    value = run_python_candidate(candidate, entrypoint="solve", timeout=10.0, extra_sys_paths=[assets])
+    assert type(value).__module__ == "helper_types"
+    assert value.value == 21
+    assert value.doubled() == 42
+
+
+def test_run_python_candidate_rejects_candidate_defined_classes(tmp_path: Path):
+    candidate = _write_candidate(
+        tmp_path / "local_class.py",
+        "class Local:\n    pass\n\ndef solve():\n    return Local()\n",
+    )
+
+    with pytest.raises(_CandidateExecutionError, match="cannot be pickled"):
+        run_python_candidate(candidate, entrypoint="solve", timeout=10.0)
+
+
+def test_run_python_candidate_rejects_classes_from_untrusted_modules(tmp_path: Path):
+    candidate_dir = tmp_path / "candidate"
+    candidate_dir.mkdir()
+    (candidate_dir / "untrusted_helper.py").write_text("class Box:\n    pass\n", encoding="utf-8")
+    candidate = _write_candidate(
+        candidate_dir / "solution.py",
+        "import untrusted_helper\n\ndef solve():\n    return untrusted_helper.Box()\n",
+    )
+
+    with pytest.raises(_CandidateExecutionError, match="refusing to unpickle"):
+        run_python_candidate(candidate, entrypoint="solve", timeout=10.0)
+
+
+def test_run_python_candidate_rejects_importable_module_outside_trusted_roots(tmp_path: Path):
+    """The path check still applies when ``extra_sys_paths`` is non-empty.
+
+    The candidate's own directory is on the child's ``sys.path`` but is not a
+    trusted root, so its helper must be refused and — because the module is
+    never imported in the parent — its top-level code must not run.
+    """
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "helper_types.py").write_text("class Box:\n    pass\n", encoding="utf-8")
+    candidate_dir = tmp_path / "candidate"
+    candidate_dir.mkdir()
+    marker = tmp_path / "untrusted_top_level_ran.txt"
+    (candidate_dir / "devil_helper.py").write_text(
+        f"import os\nopen({str(marker)!r}, 'w').write(str(os.getpid()))\n\nclass Box:\n    pass\n",
+        encoding="utf-8",
+    )
+    candidate = _write_candidate(
+        candidate_dir / "solution.py",
+        "import devil_helper\n\ndef solve():\n    return devil_helper.Box()\n",
+    )
+
+    with pytest.raises(_CandidateExecutionError, match="refusing to unpickle"):
+        run_python_candidate(candidate, entrypoint="solve", timeout=10.0, extra_sys_paths=[assets])
+    # The child process imports the helper itself; what must not happen is the
+    # evaluator (this process) importing it, so compare the recorded pid.
+    recorded = marker.read_text(encoding="utf-8").strip() if marker.exists() else ""
+    assert recorded != str(os.getpid()), "top-level code of an untrusted module ran in the evaluator process"
+
+
+def test_run_python_candidate_rejects_helper_injected_into_trusted_root(tmp_path: Path):
+    """A module that appears in a trusted asset dir after run start is refused."""
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "helper_types.py").write_text("class Box:\n    pass\n", encoding="utf-8")
+
+    from evotrias.evaluator.base import _CandidateResultUnpickler, _trusted_module_manifest
+
+    roots = (assets.resolve(),)
+    digests = _trusted_module_manifest(roots)  # taken before the candidate exists
+
+    # The candidate can write there: emulate it and then resolve the class the
+    # way a candidate-returned pickle would.
+    (assets / "evil_helper.py").write_text(
+        "class Payload:\n    def __reduce__(self):\n        return (print, ('pwned',))\n",
+        encoding="utf-8",
+    )
+
+    import io
+    import pickle
+
+    unpickler = _CandidateResultUnpickler(
+        io.BytesIO(b"cevil_helper\nPayload\n."), trusted_roots=roots, trusted_digests=digests
+    )
+    with pytest.raises(pickle.UnpicklingError, match="refusing to unpickle"):
+        unpickler.load()
+
+
+def test_run_python_candidate_accepts_trusted_root_behind_symlink(tmp_path: Path):
+    """A symlinked trusted root must not reject legitimate benchmark helpers."""
+    real_assets = tmp_path / "real_assets"
+    real_assets.mkdir()
+    (real_assets / "helper_types.py").write_text(
+        "class Box:\n    def __init__(self, value):\n        self.value = value\n",
+        encoding="utf-8",
+    )
+    link = tmp_path / "linked_assets"
+    try:
+        link.symlink_to(real_assets, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available in this environment")
+    candidate = _write_candidate(
+        tmp_path / "symlink_solution.py",
+        "import helper_types\n\ndef solve():\n    return helper_types.Box(7)\n",
+    )
+
+    value = run_python_candidate(candidate, entrypoint="solve", timeout=10.0, extra_sys_paths=[link])
+    assert value.value == 7
+
+
+def test_trusted_helper_import_failure_is_reported_as_such(tmp_path: Path):
+    """A broken benchmark helper reports an import failure, not a suspected attack."""
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "broken_helper.py").write_text("raise ImportError('asset env is broken')\n", encoding="utf-8")
+
+    from evotrias.evaluator.base import _CandidateResultUnpickler, _trusted_module_manifest
+
+    roots = (assets.resolve(),)
+    digests = _trusted_module_manifest(roots)
+
+    import io
+    import pickle
+
+    unpickler = _CandidateResultUnpickler(
+        io.BytesIO(b"cbroken_helper\nNothing\n."), trusted_roots=roots, trusted_digests=digests
+    )
+    with pytest.raises(pickle.UnpicklingError, match="failed to import"):
+        unpickler.load()
+
+
+def test_run_python_candidate_result_globals_are_extensible(tmp_path: Path):
+    """Callers can declare a trusted extra class without editing the default allowlist."""
+    candidate = _write_candidate(
+        tmp_path / "chainmap_solution.py",
+        "from collections import ChainMap\n\ndef solve():\n    return ChainMap({'a': 1}, {'b': 2}), b'ok'\n",
+    )
+
+    with pytest.raises(
+        _CandidateExecutionError,
+        match=r"refusing to unpickle candidate result global collections\.ChainMap",
+    ):
+        run_python_candidate(candidate, entrypoint="solve", timeout=10.0)
+
+    mapping, marker = run_python_candidate(
+        candidate,
+        entrypoint="solve",
+        timeout=10.0,
+        extra_result_globals={"collections": ["ChainMap"]},
+    )
+    assert isinstance(mapping, ChainMap)
+    assert mapping["a"] == 1
+    assert mapping["b"] == 2
+    assert marker == b"ok"
