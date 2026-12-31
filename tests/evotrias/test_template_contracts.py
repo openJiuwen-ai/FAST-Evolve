@@ -18,6 +18,7 @@ import yaml
 from fastmcp import Client
 
 import evotrias.hooks.claude
+import evotrias.hooks.deepseek
 import evotrias.hooks.opencode
 from evotrias.enums_and_consts import MCP_SERVER_NAME, InstallMode
 from evotrias.hooks import broker
@@ -47,6 +48,13 @@ TEMPLATE_FILES = {
     "jiuwenswarm/extensions/evotrias_background_dispatch/rail.py",
     "jiuwenswarm/extensions_config.json",
     "jiuwenswarm/mcp_state.json",
+    "deepseek/package.json",
+    "deepseek/plugin/package.json",
+    "deepseek/plugin/cordis.patch.yml.jinja",
+    "deepseek/plugin/index.js",
+    "deepseek/plugin/icon.svg",
+    "deepseek/plugin/locale/en.json",
+    "deepseek/plugin/locale/zh.json",
 }
 AGENT_NAMES = ("evotrias-init-explorer", "evotrias-meta-guidance-generator", "evotrias-task-executor")
 MASTER_SKILL = "skills/evolve/SKILL.md"
@@ -162,7 +170,7 @@ def test_agent_frontmatter_matches_harness(rendered):
     for name in AGENT_NAMES:
         metadata, _ = rendered.agent(name)
 
-        if rendered.harness.name == "claude":
+        if rendered.harness.name in ("claude", "deepseek"):
             assert set(metadata) == {"name", "description"}
             assert metadata["name"] == name
         elif rendered.harness.name == "jiuwenswarm":
@@ -372,7 +380,7 @@ def registered_events():
     """Events each harness registers, from a freshly re-imported registry (other tests clear it)."""
     saved = {key: list(entries) for key, entries in broker._handlers.items()}
     broker._handlers.clear()
-    for package in (evotrias.hooks.claude, evotrias.hooks.opencode):
+    for package in (evotrias.hooks.claude, evotrias.hooks.opencode, evotrias.hooks.deepseek):
         for info in pkgutil.iter_modules(package.__path__, f"{package.__name__}."):
             importlib.reload(importlib.import_module(info.name))
     events: dict[str, set[str]] = {}
@@ -404,6 +412,33 @@ def test_opencode_bridge_forwards_registered_events(registered_events):
         assert f'"{event}"' in bridge
 
 
+def test_deepseek_plugin_forwards_registered_events(registered_events):
+    plugin = (TEMPLATES / "deepseek/plugin/index.js").read_text(encoding="utf-8")
+
+    assert "spawn(pythonExecutable, ['-m', 'evotrias.hooks', 'deepseek', event]" in plugin
+    for event in registered_events["deepseek"]:
+        assert f"'{event}'" in plugin
+
+
+def test_deepseek_bundle_manifest_and_patch():
+    profile_patch = _json("deepseek/package.json")
+    assert profile_patch["dependencies"] == {"@local/evotrias-dsh-plugin": "file:../../evotrias/plugin"}
+    assert profile_patch["dsh"]["profile"]["bundles"] == ["@local/evotrias-dsh-plugin"]
+
+    bundle_manifest = _json("deepseek/plugin/package.json")
+    assert bundle_manifest["name"] == "@local/evotrias-dsh-plugin"
+    assert bundle_manifest["dsh"]["bundle"]["patch"] == "./cordis.patch.yml"
+
+    patch_text = (TEMPLATES / "deepseek/plugin/cordis.patch.yml.jinja").read_text(encoding="utf-8")
+    assert "serverName: evotrias" in patch_text
+    assert "command: {{ python_executable }}" in patch_text
+    assert "args: ['-m', 'evotrias.mcp']" in patch_text
+    assert "cwd: !!js dshHomePath()" in patch_text
+    assert "id: evotrias-plugin" in patch_text
+    assert "name: '@local/evotrias-dsh-plugin'" in patch_text
+    assert "pythonExecutable: {{ python_executable }}" in patch_text
+
+
 def test_claude_allow_rules_match_templates():
     allow = _json("claude/settings.json")["permissions"]["allow"]
     skills = {child.name for child in (TEMPLATES / "skills").iterdir()}
@@ -428,7 +463,7 @@ def test_mcp_server_configs_launch_the_package_server():
 def test_harness_files_have_no_repo_checkout_leftovers():
     # uv / PYTHONPATH / hooks_entry assumed the workspace lived inside the repository
     leftovers = re.compile(r"\buv\b|PYTHONPATH|hooks_entry")
-    for tree in ("claude", "opencode"):
+    for tree in ("claude", "opencode", "deepseek"):
         for rel in _walk(TEMPLATES / tree, f"{tree}/"):
             assert leftovers.findall((TEMPLATES / rel).read_text(encoding="utf-8")) == [], rel
 

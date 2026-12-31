@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "EvoTrias 自进化插件",
+    "description": "为 DeepSeek Harness Desktop 提供 EvoTrias 程序自进化编排、子 Agent 派发工具与 MCP 控制面集成。"
+  }
+}

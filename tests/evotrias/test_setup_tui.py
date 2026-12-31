@@ -23,6 +23,7 @@ FOUND = {
     # jiuwenswarm has no --version: its detect() reports the installed
     # distribution instead, which is what a found row shows.
     "jiuwenswarm": "workswarm 0.2.8",
+    "deepseek": "0.3.0-rc.1",
 }
 
 
@@ -124,6 +125,7 @@ def test_rows_show_version_current_and_not_found(tmp_path):
             ("claude 2.1.226 (Claude Code)", False),
             ("opencode current", True),
             ("jiuwenswarm not found", True),
+            ("deepseek not found", True),
         ]
         harnesses = app.query_one("#harnesses", OptionList)
         assert harnesses.highlighted == 0 and app.focused is harnesses
@@ -142,6 +144,7 @@ def test_choice_list_fills_in_while_detecting(tmp_path):
             ("claude detecting…", True),
             ("opencode detecting…", True),
             ("jiuwenswarm detecting…", True),
+            ("deepseek detecting…", True),
         ]
 
         gate.set()
@@ -151,6 +154,7 @@ def test_choice_list_fills_in_while_detecting(tmp_path):
             ("opencode 1.18.23", False),
             # a fixed-workspace harness says where it installs: not into the welcome page's directory
             (f"jiuwenswarm workswarm 0.2.8 → {HARNESSES[2].workspace}", False),
+            (f"deepseek 0.3.0-rc.1 → {HARNESSES[3].workspace}", False),
         ]
         harnesses = app.query_one("#harnesses", OptionList)
         assert harnesses.highlighted == 0 and app.focused is harnesses

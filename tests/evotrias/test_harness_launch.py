@@ -9,8 +9,9 @@ from types import SimpleNamespace
 import pytest
 
 from evotrias.enums_and_consts import InstallMode
-from evotrias.setup.harness import base
+from evotrias.setup.harness import base, deepseek
 from evotrias.setup.harness.claude import ClaudeHarness
+from evotrias.setup.harness.deepseek import DeepseekHarness
 from evotrias.setup.harness.jiuwenswarm import JiuwenswarmHarness
 from evotrias.setup.harness.opencode import OpencodeHarness
 from evotrias.setup.harness.registry import HARNESSES, get_harness
@@ -116,13 +117,42 @@ def test_detect_returns_none_when_version_fails(fake_run, result):
 
 
 def test_registry_lists_harnesses_in_setup_order():
-    assert [harness.name for harness in HARNESSES] == ["claude", "opencode", "jiuwenswarm"]
+    assert [harness.name for harness in HARNESSES] == ["claude", "opencode", "jiuwenswarm", "deepseek"]
 
 
 def test_get_harness_by_name():
     assert isinstance(get_harness("claude"), ClaudeHarness)
     assert isinstance(get_harness("opencode"), OpencodeHarness)
     assert isinstance(get_harness("jiuwenswarm"), JiuwenswarmHarness)
+    assert isinstance(get_harness("deepseek"), DeepseekHarness)
+
+
+def test_deepseek_detect_requires_initialized_json_object_profile(tmp_path, monkeypatch):
+    dsh_home = tmp_path / "dsh"
+    monkeypatch.setenv("DSH_HOME", str(dsh_home))
+    monkeypatch.setattr(deepseek, "_candidate_executables", lambda: ["/fake/bin/dsh"])
+    monkeypatch.setattr(
+        deepseek.subprocess,
+        "run",
+        lambda argv, **kwargs: SimpleNamespace(returncode=0, stdout="0.3.0-rc.1\n"),
+    )
+
+    # 1. Missing profile manifest -> None
+    assert DeepseekHarness().detect() is None
+
+    # 2. Corrupt JSON -> None
+    manifest = dsh_home / "profiles/desktop/package.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("{broken json", encoding="utf-8")
+    assert DeepseekHarness().detect() is None
+
+    # 3. Non-object JSON -> None
+    manifest.write_text("[1, 2, 3]", encoding="utf-8")
+    assert DeepseekHarness().detect() is None
+
+    # 4. Valid JSON object -> version line
+    manifest.write_text('{"name": "dsh-profile-desktop", "dsh": {"profile": {"bundles": []}}}', encoding="utf-8")
+    assert DeepseekHarness().detect() == "0.3.0-rc.1"
 
 
 def test_get_unknown_harness_lists_known_names():

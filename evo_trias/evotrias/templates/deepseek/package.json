@@ -1,0 +1,12 @@
+{
+  "dependencies": {
+    "@local/evotrias-dsh-plugin": "file:../../evotrias/plugin"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@local/evotrias-dsh-plugin"
+      ]
+    }
+  }
+}

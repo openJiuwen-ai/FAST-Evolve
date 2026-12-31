@@ -5,10 +5,11 @@ from __future__ import annotations
 
 from evotrias.setup.harness.base import Harness
 from evotrias.setup.harness.claude import ClaudeHarness
+from evotrias.setup.harness.deepseek import DeepseekHarness
 from evotrias.setup.harness.jiuwenswarm import JiuwenswarmHarness
 from evotrias.setup.harness.opencode import OpencodeHarness
 
-HARNESSES: list[Harness] = [ClaudeHarness(), OpencodeHarness(), JiuwenswarmHarness()]
+HARNESSES: list[Harness] = [ClaudeHarness(), OpencodeHarness(), JiuwenswarmHarness(), DeepseekHarness()]
 
 
 def get_harness(name: str) -> Harness:
