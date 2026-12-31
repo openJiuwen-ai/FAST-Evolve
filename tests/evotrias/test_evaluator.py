@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import time
+from collections import ChainMap
 from pathlib import Path
 
 import pytest
@@ -465,3 +466,28 @@ def test_trusted_helper_import_failure_is_reported_as_such(tmp_path: Path):
     )
     with pytest.raises(pickle.UnpicklingError, match="failed to import"):
         unpickler.load()
+
+
+def test_run_python_candidate_result_globals_are_extensible(tmp_path: Path):
+    """Callers can declare a trusted extra class without editing the default allowlist."""
+    candidate = _write_candidate(
+        tmp_path / "chainmap_solution.py",
+        "from collections import ChainMap\n\ndef solve():\n    return ChainMap({'a': 1}, {'b': 2}), b'ok'\n",
+    )
+
+    with pytest.raises(
+        _CandidateExecutionError,
+        match=r"refusing to unpickle candidate result global collections\.ChainMap",
+    ):
+        run_python_candidate(candidate, entrypoint="solve", timeout=10.0)
+
+    mapping, marker = run_python_candidate(
+        candidate,
+        entrypoint="solve",
+        timeout=10.0,
+        extra_result_globals={"collections": ["ChainMap"]},
+    )
+    assert isinstance(mapping, ChainMap)
+    assert mapping["a"] == 1
+    assert mapping["b"] == 2
+    assert marker == b"ok"
