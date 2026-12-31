@@ -44,7 +44,7 @@ def _profile_is_initialized(dsh_home: Path) -> bool:
     manifest = dsh_home / _PROFILE_MANIFEST
     if not manifest.is_file():
         return False
-    try:
+    try: # 
         data = json.loads(manifest.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return False
