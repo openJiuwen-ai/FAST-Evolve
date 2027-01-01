@@ -146,10 +146,12 @@ class DashboardServer:
         return self
 
     def stop(self) -> None:
-        self._httpd.shutdown()
-        self._httpd.server_close()
+        # socketserver.BaseServer.shutdown() waits for __is_shut_down, so it
+        # must only be called once serve_forever() has been started.
         if self._thread.is_alive():
+            self._httpd.shutdown()
             self._thread.join(timeout=2)
+        self._httpd.server_close()
 
 
 _servers: dict[str, DashboardServer] = {}
