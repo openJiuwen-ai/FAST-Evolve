@@ -255,6 +255,7 @@ def run_python_candidate(
                 if _spec is None or _spec.loader is None:
                     raise RuntimeError(f"Unable to load candidate module from {{PROGRAM_PATH}}")
                 _module = importlib.util.module_from_spec(_spec)
+                sys.modules["candidate_program"] = _module
                 _spec.loader.exec_module(_module)
                 if not hasattr(_module, ENTRYPOINT):
                     raise AttributeError(f"Candidate program does not define {{ENTRYPOINT!r}}")

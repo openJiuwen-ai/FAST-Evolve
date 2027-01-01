@@ -433,3 +433,19 @@ def test_terminate_is_bounded_and_kills_the_tree(tmp_path: Path):
     assert elapsed < 3.5, f"interruption cleanup is not bounded (elapsed={elapsed:.2f})"
     assert process.returncode is not None, "direct child was not reaped"
     assert _wait_until_exit(grandchild_pid), f"descendant {grandchild_pid} survived the interruption cleanup"
+
+
+def test_run_python_candidate_supports_dataclasses_with_postponed_annotations(tmp_path: Path):
+    candidate = _write_candidate(
+        tmp_path / "dataclass_candidate.py",
+        (
+            "from __future__ import annotations\n"
+            "from dataclasses import dataclass\n"
+            "@dataclass\n"
+            "class Item:\n"
+            "    value: int\n"
+            "def solve():\n"
+            "    return Item(42).value\n"
+        ),
+    )
+    assert run_python_candidate(candidate, entrypoint="solve", timeout=30.0) == 42
