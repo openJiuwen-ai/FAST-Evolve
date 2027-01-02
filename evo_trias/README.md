@@ -1,11 +1,12 @@
 <div align="center">
 
-<img src="../assets/evotrias-banner.png" alt="EvoTrias" width="500">
+<img src="https://raw.githubusercontent.com/openJiuwen-ai/FAST-Evolve/main/assets/evotrias-banner.png" alt="EvoTrias" width="500">
 
 [![arXiv](https://img.shields.io/badge/arXiv-2611.15309-B31B1B)](https://arxiv.org/abs/2611.15309)
 [![Paper PDF](https://img.shields.io/badge/Paper-PDF-B31B1B)](https://arxiv.org/pdf/2611.15309)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB)](pyproject.toml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-7057C2)](../LICENSE)
+<a href="https://atomgit.com/openJiuwen/FAST-Evolve"><img src="https://docs.gitcode.com/img/logo-AtomGit-light.png" alt="AtomGit" height="24"></a>
 
 **Program evolution for coding agents**
 
@@ -39,7 +40,7 @@
 | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | ✅ Full support | Scheduler and permission hooks fully in effect; suited to long unattended runs |
 | [OpenCode](https://opencode.ai) | ✅ Supported | Core evolution workflow fully available; permission hooks in progress |
 | [Codex](https://github.com/openai/codex) | 🗓️ Planned | — |
-| [JiuwenSwarm](https://github.com/openJiuwen-ai/jiuwenswarm) | 🗓️ Planned | — |
+| [JiuwenSwarm](https://github.com/openJiuwen-ai/jiuwenswarm) | ✅ Supported | Core evolution workflow fully available; start the host on its own. Permission hooks in progress |
 
 ## Documentation
 
@@ -83,7 +84,7 @@ mkdir my-workspace && cd my-workspace
 evotrias setup
 ```
 
-Follow the prompts to select a coding agent (Claude Code or OpenCode) and complete the installation. This installs the subagents, skills, MCP configuration, and hooks into the current directory.
+Follow the prompts to select a coding agent (Claude Code, OpenCode, or JiuwenSwarm) and complete the installation. This installs the subagents, skills, MCP configuration, and hooks.
 
 **3. Import the task to evolve**
 
@@ -94,6 +95,8 @@ Run only the command below that matches the coding agent selected in the previou
 cp -r ../FAST-Evolve/benchmarks/skills/circle-packing .claude/skills/
 # OpenCode
 cp -r ../FAST-Evolve/benchmarks/skills/circle-packing .opencode/skills/
+# JiuwenSwarm (host data root; default ~/.jiuwenswarm)
+cp -r ../FAST-Evolve/benchmarks/skills/circle-packing "${JIUWENSWARM_DATA_DIR:-${JIUWENSWARM_HOME:-$HOME}/.jiuwenswarm}/agent/workspace/skills/"
 ```
 
 Tasks are provided as skills and go into the skills directory of the coding agent selected in the previous step.
@@ -104,6 +107,8 @@ Tasks are provided as skills and go into the skills directory of the coding agen
 evotrias
 ```
 
+Claude Code and OpenCode start from that command. Start JiuwenSwarm on its own, open a work-mode session, and enable evotrias under Extensions > Connectors.
+
 In the launched session, submit the evolution request through the `evolve` skill:
 
 ```text
@@ -112,7 +117,7 @@ In the launched session, submit the evolution request through the `evolve` skill
 
 Once the run parameters are confirmed, EvoTrias creates a run directory under `runs/` and prints the dashboard URL. It then explores several initial directions in parallel and keeps evolving from the current best solution until the task budget is exhausted. The run summary is written to `runs/<run_id>/run_summary.md`. To inspect historical runs after a session ends, run `evotrias dashboard` in the workspace directory.
 
-![EvoTrias dashboard showing a Signal Processing run](../assets/evotrias-dashboard.png)
+![EvoTrias dashboard showing a Signal Processing run](https://raw.githubusercontent.com/openJiuwen-ai/FAST-Evolve/main/assets/evotrias-dashboard.png)
 
 *Dashboard example from a Signal Processing run.*
 
@@ -124,7 +129,7 @@ Once the run parameters are confirmed, EvoTrias creates a run directory under `r
 On the Math and ADRS benchmarks reported in our [paper](https://arxiv.org/abs/2611.15309), EvoTrias achieves the best mean result on 9 of 12 tasks with GLM-5.2. The comparison below includes OpenEvolve, EvoX, AdaEvolve, and CORAL with one or four agents.
 
 <p align="center">
-  <img src="../assets/evotrias-results.png" alt="Mean results on Math and ADRS with GLM-5.2" width="70%">
+  <img src="https://raw.githubusercontent.com/openJiuwen-ai/FAST-Evolve/main/assets/evotrias-results.png" alt="Mean results on Math and ADRS with GLM-5.2" width="70%">
 </p>
 
 ### Notes: Learning from Individual Attempts
@@ -132,7 +137,7 @@ On the Math and ADRS benchmarks reported in our [paper](https://arxiv.org/abs/26
 Notes capture what helped or hurt in an attempt and under what conditions. Governance requests them for substantial fitness changes or failures, then supplies relevant Notes to later tasks; the example below shows positive and negative Notes triggered by changes relative to the parent.
 
 <p align="center">
-  <img src="../assets/evotrias-notes.png" alt="Positive and negative Notes triggered during evolution" width="70%">
+  <img src="https://raw.githubusercontent.com/openJiuwen-ai/FAST-Evolve/main/assets/evotrias-notes.png" alt="Positive and negative Notes triggered during evolution" width="70%">
 </p>
 
 ### Meta-guidance: Exploring Beyond a Plateau
@@ -140,7 +145,7 @@ Notes capture what helped or hurt in an attempt and under what conditions. Gover
 When progress stalls, Meta-guidance proposes new directions from the search history. Each direction has a limited number of uses and starts from the current best candidate; the example below shows three guidance rounds and the improvements they produce.
 
 <p align="center">
-  <img src="../assets/evotrias-meta-guidance.png" alt="Three Meta-guidance rounds during a plateaued search" width="70%">
+  <img src="https://raw.githubusercontent.com/openJiuwen-ai/FAST-Evolve/main/assets/evotrias-meta-guidance.png" alt="Three Meta-guidance rounds during a plateaued search" width="70%">
 </p>
 
 ## ✨ Reference

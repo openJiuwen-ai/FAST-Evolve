@@ -1,11 +1,12 @@
 <div align="center">
 
-<img src="../assets/evotrias-banner.png" alt="EvoTrias" width="500">
+<img src="https://raw.githubusercontent.com/openJiuwen-ai/FAST-Evolve/main/assets/evotrias-banner.png" alt="EvoTrias" width="500">
 
 [![arXiv](https://img.shields.io/badge/arXiv-2611.15309-B31B1B)](https://arxiv.org/abs/2611.15309)
 [![Paper PDF](https://img.shields.io/badge/Paper-PDF-B31B1B)](https://arxiv.org/pdf/2611.15309)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB)](pyproject.toml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-7057C2)](../LICENSE)
+<a href="https://atomgit.com/openJiuwen/FAST-Evolve"><img src="https://docs.gitcode.com/img/logo-AtomGit-light.png" alt="AtomGit" height="24"></a>
 
 **为编码智能体赋予程序进化能力**
 
@@ -39,7 +40,7 @@
 | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | ✅ 完整支持 | 调度与权限 hooks 完整生效，适用于长时间无人值守运行 |
 | [OpenCode](https://opencode.ai) | ✅ 已支持 | 进化主流程完整可用，权限 hooks 适配中 |
 | [Codex](https://github.com/openai/codex) | 🗓️ 规划中 | — |
-| [JiuwenSwarm](https://gitcode.com/openJiuwen/jiuwenswarm) | 🗓️ 规划中 | — |
+| [JiuwenSwarm](https://gitcode.com/openJiuwen/jiuwenswarm) | ✅ 已支持 | 进化主流程完整可用，需自行启动宿主；权限 hooks 适配中 |
 
 ## 相关文档
 
@@ -83,7 +84,7 @@ mkdir my-workspace && cd my-workspace
 evotrias setup
 ```
 
-按照提示选择编码智能体（Claude Code 或 OpenCode）并完成安装，subagent、skill、MCP 配置与 hooks 将安装至当前目录。
+按照提示选择编码智能体（Claude Code、OpenCode 或 JiuwenSwarm）并完成安装，subagent、skill、MCP 配置与 hooks 将一并安装。
 
 **3. 导入待进化任务**
 
@@ -94,6 +95,8 @@ evotrias setup
 cp -r ../FAST-Evolve/benchmarks/skills/circle-packing .claude/skills/
 # OpenCode
 cp -r ../FAST-Evolve/benchmarks/skills/circle-packing .opencode/skills/
+# JiuwenSwarm（宿主数据目录，默认 ~/.jiuwenswarm）
+cp -r ../FAST-Evolve/benchmarks/skills/circle-packing "${JIUWENSWARM_DATA_DIR:-${JIUWENSWARM_HOME:-$HOME}/.jiuwenswarm}/agent/workspace/skills/"
 ```
 
 任务以 skill 形式提供，需放入上一步所选编码智能体的 skill 目录。
@@ -104,6 +107,8 @@ cp -r ../FAST-Evolve/benchmarks/skills/circle-packing .opencode/skills/
 evotrias
 ```
 
+Claude Code 和 OpenCode 由该命令启动。JiuwenSwarm 需自行启动：打开 work 模式会话，并在 Extensions > Connectors 中启用 evotrias。
+
 在启动的会话中，通过 `evolve` skill 提交进化请求：
 
 ```text
@@ -112,7 +117,7 @@ evotrias
 
 确认运行参数后，EvoTrias 在 `runs/` 下创建运行目录并输出仪表盘地址，随后从多个初始方向并行探索，再围绕当前最优解持续进化，直至任务预算耗尽。运行总结位于 `runs/<run_id>/run_summary.md`。会话结束后如需回看历史运行，可在工作区目录执行 `evotrias dashboard` 独立启动仪表盘。
 
-![EvoTrias 仪表盘展示 Signal Processing 任务的运行情况](../assets/evotrias-dashboard.png)
+![EvoTrias 仪表盘展示 Signal Processing 任务的运行情况](https://raw.githubusercontent.com/openJiuwen-ai/FAST-Evolve/main/assets/evotrias-dashboard.png)
 
 *仪表盘示例：Signal Processing 任务的一次运行。*
 
@@ -124,7 +129,7 @@ evotrias
 在[论文](https://arxiv.org/abs/2611.15309)报告的 Math 和 ADRS 基准上，采用 GLM-5.2 的 EvoTrias 在 12 个任务中的 9 个取得了最优平均结果。下图展示了与 OpenEvolve、EvoX、AdaEvolve 以及单智能体和四智能体 CORAL 的对比。
 
 <p align="center">
-  <img src="../assets/evotrias-results.png" alt="GLM-5.2 下 Math 和 ADRS 基准的平均结果" width="70%">
+  <img src="https://raw.githubusercontent.com/openJiuwen-ai/FAST-Evolve/main/assets/evotrias-results.png" alt="GLM-5.2 下 Math 和 ADRS 基准的平均结果" width="70%">
 </p>
 
 ### Notes：从单次尝试中积累经验
@@ -132,7 +137,7 @@ evotrias
 Notes 记录一次尝试中哪些策略有效、哪些无效，以及相应的适用条件。治理层在适应度显著变化或发生失败时请求生成 Notes，并将相关经验提供给后续任务；下图展示了相对父代的变化如何触发正向与负向 Notes。
 
 <p align="center">
-  <img src="../assets/evotrias-notes.png" alt="进化过程中正向与负向 Notes 的触发示例" width="70%">
+  <img src="https://raw.githubusercontent.com/openJiuwen-ai/FAST-Evolve/main/assets/evotrias-notes.png" alt="进化过程中正向与负向 Notes 的触发示例" width="70%">
 </p>
 
 ### Meta-guidance：在停滞时探索新方向
@@ -140,7 +145,7 @@ Notes 记录一次尝试中哪些策略有效、哪些无效，以及相应的�
 当搜索停滞时，Meta-guidance 根据搜索历史提出新的探索方向。每个方向具有有限的使用次数，并从当前最优候选出发开展尝试；下图展示了三轮策略引导及其带来的改进。
 
 <p align="center">
-  <img src="../assets/evotrias-meta-guidance.png" alt="搜索停滞时三轮 Meta-guidance 的探索过程" width="70%">
+  <img src="https://raw.githubusercontent.com/openJiuwen-ai/FAST-Evolve/main/assets/evotrias-meta-guidance.png" alt="搜索停滞时三轮 Meta-guidance 的探索过程" width="70%">
 </p>
 
 ## ✨ Reference
