@@ -2,6 +2,8 @@
 
 <img src="assets/fast-evolve-banner.png" alt="FAST-Evolve" width="600">
 
+<a href="https://atomgit.com/openJiuwen/FAST-Evolve"><img src="https://docs.gitcode.com/img/logo-AtomGit-light.png" alt="AtomGit" height="24"></a>
+
 **English** | [中文](https://gitcode.com/openJiuwen/FAST-Evolve)
 
 </div>
@@ -10,13 +12,13 @@
 
 FAST-Evolve is an all-in-one agentic evolution toolchain for algorithm optimization. Given a problem description and evaluation criteria, it drives coding agents to autonomously explore and evolve algorithm designs using evaluation feedback, yielding a steady stream of better solutions.
 
-FAST-Evolve currently provides program evolution capabilities for coding agents through **EvoTrias**. By integrating an optimization task and an evaluator into a workspace, it drives agents to continuously generate, evaluate, and select candidate programs. EvoTrias supports Claude Code and OpenCode. See the [EvoTrias documentation](evo_trias) for detailed usage.
+FAST-Evolve currently provides program evolution capabilities for coding agents through **EvoTrias**. By integrating an optimization task and an evaluator into a workspace, it drives agents to continuously generate, evaluate, and select candidate programs. EvoTrias supports Claude Code, OpenCode, and JiuwenSwarm. See the [EvoTrias documentation](evo_trias) for detailed usage.
 
 ## 🚀 Quick Start
 
 This example uses the built-in Circle Packing task, which aims to place 26 non-overlapping circles inside a unit square while maximizing the sum of their radii.
 
-Prepare Python 3.11 or later, and install and configure your chosen coding agent (Claude Code or OpenCode) and its model service. We recommend installing dependencies in a Python virtual environment.
+Prepare Python 3.11 or later, and install and configure your chosen coding agent (Claude Code, OpenCode, or JiuwenSwarm) and its model service. We recommend installing dependencies in a Python virtual environment.
 
 ### 1. Get the Code and Install
 
@@ -43,6 +45,8 @@ Follow the prompts to select a coding agent and complete the installation. Then 
 cp -r ../FAST-Evolve/benchmarks/skills/circle-packing .claude/skills/
 # OpenCode
 cp -r ../FAST-Evolve/benchmarks/skills/circle-packing .opencode/skills/
+# JiuwenSwarm (host data root; default ~/.jiuwenswarm)
+cp -r ../FAST-Evolve/benchmarks/skills/circle-packing "${JIUWENSWARM_DATA_DIR:-${JIUWENSWARM_HOME:-$HOME}/.jiuwenswarm}/agent/workspace/skills/"
 ```
 
 ### 3. Start Evolution
@@ -50,6 +54,8 @@ cp -r ../FAST-Evolve/benchmarks/skills/circle-packing .opencode/skills/
 ```bash
 evotrias
 ```
+
+Claude Code and OpenCode start from that command. Start JiuwenSwarm on its own, open a work-mode session, and enable evotrias under Extensions > Connectors.
 
 Enter the following in the agent session:
 

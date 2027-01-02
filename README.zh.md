@@ -2,6 +2,8 @@
 
 <img src="assets/fast-evolve-banner.png" alt="FAST-Evolve" width="600">
 
+<a href="https://atomgit.com/openJiuwen/FAST-Evolve"><img src="https://docs.gitcode.com/img/logo-AtomGit-light.png" alt="AtomGit" height="24"></a>
+
 [English](https://github.com/openJiuwen-ai/FAST-Evolve) | **中文**
 
 </div>
@@ -10,13 +12,13 @@
 
 FAST-Evolve 是面向算法优化的一站式智能体进化工具链。给出算法问题描述和评测标准，它就能驱动 Coding Agent 自主探索算法方案设计，依据评测反馈持续迭代，让更优解不断涌现。
 
-当前，FAST-Evolve 通过 **EvoTrias** 为编码智能体提供程序进化能力：将优化任务与评估器接入工作区，驱动智能体持续生成、评测和筛选候选程序。EvoTrias 已接入 Claude Code 和 OpenCode，详细用法见 [EvoTrias 文档](evo_trias)。
+当前，FAST-Evolve 通过 **EvoTrias** 为编码智能体提供程序进化能力：将优化任务与评估器接入工作区，驱动智能体持续生成、评测和筛选候选程序。EvoTrias 已接入 Claude Code、OpenCode 和 JiuwenSwarm，详细用法见 [EvoTrias 文档](evo_trias)。
 
 ## 🚀 快速开始
 
 以下以内置的 Circle Packing 任务为例。该任务要求在单位正方形内放置 26 个互不重叠的圆，使半径之和最大。
 
-准备 Python 3.11 或更高版本，并安装、配置好要使用的编码智能体（Claude Code 或 OpenCode）及其模型服务。建议在 Python 虚拟环境中安装依赖。
+准备 Python 3.11 或更高版本，并安装、配置好要使用的编码智能体（Claude Code、OpenCode 或 JiuwenSwarm）及其模型服务。建议在 Python 虚拟环境中安装依赖。
 
 ### 1. 获取代码并安装
 
@@ -43,6 +45,8 @@ evotrias setup
 cp -r ../FAST-Evolve/benchmarks/skills/circle-packing .claude/skills/
 # OpenCode
 cp -r ../FAST-Evolve/benchmarks/skills/circle-packing .opencode/skills/
+# JiuwenSwarm（宿主数据目录，默认 ~/.jiuwenswarm）
+cp -r ../FAST-Evolve/benchmarks/skills/circle-packing "${JIUWENSWARM_DATA_DIR:-${JIUWENSWARM_HOME:-$HOME}/.jiuwenswarm}/agent/workspace/skills/"
 ```
 
 ### 3. 启动进化
@@ -50,6 +54,8 @@ cp -r ../FAST-Evolve/benchmarks/skills/circle-packing .opencode/skills/
 ```bash
 evotrias
 ```
+
+Claude Code 和 OpenCode 由该命令启动。JiuwenSwarm 需自行启动：打开 work 模式会话，并在 Extensions > Connectors 中启用 evotrias。
 
 在启动的智能体会话中输入：
 
